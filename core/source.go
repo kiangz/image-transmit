@@ -137,6 +137,11 @@ func (i *ImageSource) CachedManifest(digest string) []byte {
 	return i.subManifests[digest]
 }
 
+// SubManifests returns the member manifests fetched while parsing a manifest list
+func (i *ImageSource) SubManifests() map[string][]byte {
+	return i.subManifests
+}
+
 // Close an ImageSource
 func (i *ImageSource) Close() error {
 	if i.source != nil {

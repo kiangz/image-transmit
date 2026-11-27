@@ -8,6 +8,7 @@ import (
 	"github.com/containers/image/v5/docker"
 	"github.com/containers/image/v5/pkg/tlsclientconfig"
 	"github.com/containers/image/v5/types"
+	"github.com/opencontainers/go-digest"
 )
 
 // ImageDestination ids a reference of a remote image we will push to
@@ -86,6 +87,11 @@ func NewImageDestination(pCtx context.Context, registry, repository, tag, userna
 // PushManifest push a manifest file to destinate image
 func (i *ImageDestination) PushManifest(manifestByte []byte) error {
 	return i.destination.PutManifest(i.ctx, manifestByte, nil)
+}
+
+// PushManifestByDigest pushes a member manifest of a manifest list by its digest
+func (i *ImageDestination) PushManifestByDigest(manifestByte []byte, d digest.Digest) error {
+	return i.destination.PutManifest(i.ctx, manifestByte, &d)
 }
 
 // PutABlob push a blob to destinate image

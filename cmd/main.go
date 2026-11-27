@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"time"
 
@@ -120,8 +121,8 @@ func main() {
 	flConfSrc = flag.String("src", "", I18n.Sprintf("Source repository name, default: the first repo in cfg.yaml"))
 	flConfDst = flag.String("dst", "", I18n.Sprintf("Destination repository name, default: the first repo in cfg.yaml"))
 	flConfLst = flag.String("lst", "", I18n.Sprintf("Image list file, one image each line"))
-	flConfInc = flag.String("inc", "", I18n.Sprintf("The referred image meta file(*meta.yaml) in increment mode"))
-	flConfImg = flag.String("img", "", I18n.Sprintf("Image meta file to upload(*meta.yaml)"))
+	flConfInc = flag.String("inc", "", I18n.Sprintf("The referred image meta file(*meta.yaml) in increment mode, multiple files separated by comma"))
+	flConfImg = flag.String("img", "", I18n.Sprintf("Image meta file to upload(*meta.yaml), multiple files separated by comma"))
 	flConfOut = flag.String("out", "", I18n.Sprintf("Output filename prefix"))
 	flConfWat = flag.Bool("watch", false, I18n.Sprintf("Watch mode"))
 
@@ -130,10 +131,10 @@ func main() {
 		fmt.Print(I18n.Sprintf("%s [OPTIONS]\n", os.Args[0]))
 		fmt.Print(I18n.Sprintf("Examples: \n"))
 		fmt.Print(I18n.Sprintf("            Save mode:           %s -src=nj -lst=img.lst\n", os.Args[0]))
-		fmt.Print(I18n.Sprintf("            Increment save mode: %s -src=nj -lst=img.lst -inc=img_full_202106122344_meta.yaml\n", os.Args[0]))
+		fmt.Print(I18n.Sprintf("            Increment save mode: %s -src=nj -lst=img.lst -inc=alpine_3.12.2_meta.yaml\n", os.Args[0]))
 		fmt.Print(I18n.Sprintf("            Transmit mode:       %s -src=nj -lst=img.lst -dst=gz\n", os.Args[0]))
 		fmt.Print(I18n.Sprintf("            Watch mode:          %s -src=nj -lst=img.lst -dst=gz --watch\n", os.Args[0]))
-		fmt.Print(I18n.Sprintf("            Upload mode:         %s -dst=gz -img=img_full_202106122344_meta.yaml [-lst=img.lst]\n", os.Args[0]))
+		fmt.Print(I18n.Sprintf("            Upload mode:         %s -dst=gz -img=alpine_3.12.2_meta.yaml [-lst=img.lst]\n", os.Args[0]))
 		fmt.Print(I18n.Sprintf("More description please refer to github.com/wct-devops/image-transmit\n"))
 		flag.PrintDefaults()
 	}
@@ -398,131 +399,98 @@ func download(ctx *TaskContext) error {
 	}
 	c, _ := NewClient(CONF.MaxConn, CONF.Retries, ctx)
 
-	var prefixPathname string
-	var prefixFilename string
-	if len(CONF.OutPrefix) > 0 {
-		prefixPathIdx := strings.LastIndex(CONF.OutPrefix, string(os.PathSeparator))
-		if prefixPathIdx > 0 {
-			prefixPathname = CONF.OutPrefix[0:prefixPathIdx]
-			prefixFilename = CONF.OutPrefix[prefixPathIdx+1:]
-		}
-	}
-
+	prefixPathname, _ := OutPrefixSplit()
 	pathname := filepath.Join(HOME, time.Now().Format("20060102"), prefixPathname)
 	_, err := os.Stat(pathname)
 	if os.IsNotExist(err) {
 		os.MkdirAll(pathname, os.ModePerm)
 	}
 
-	var workName string
-	if len(*flConfInc) > 1 {
-		workName = time.Now().Format("img_incr_200601021504")
-	} else {
-		workName = time.Now().Format("img_full_200601021504")
-	}
-
-	if len(prefixFilename) > 0 {
-		workName = prefixFilename + "_" + workName
-	}
-
 	ctx.CreateCompressionMetadata(CONF.Compressor)
 
 	if len(*flConfInc) > 0 {
-		b, err := ioutil.ReadFile(*flConfInc)
-		if err != nil {
-			return fmt.Errorf(I18n.Sprintf("Open file failed: %v", err))
-		}
-		cm := new(CompressionMetadata)
-		err = yaml.Unmarshal(b, cm)
-		if err != nil {
-			return fmt.Errorf(I18n.Sprintf("Parse file failed(version incompatible or file corrupt?): %v", err))
-		}
-		for k := range cm.Blobs {
-			ctx.CompMeta.BlobDone(k, fmt.Sprintf("https://last.img/skip/it:%s", filepath.Base(*flConfInc)))
+		for _, incFile := range strings.Split(*flConfInc, ",") {
+			incFile = strings.TrimSpace(incFile)
+			if len(incFile) == 0 {
+				continue
+			}
+			b, err := ioutil.ReadFile(incFile)
+			if err != nil {
+				return fmt.Errorf(I18n.Sprintf("Open file failed: %v", err))
+			}
+			cm := new(CompressionMetadata)
+			err = yaml.Unmarshal(b, cm)
+			if err != nil {
+				return fmt.Errorf(I18n.Sprintf("Parse file failed(version incompatible or file corrupt?): %v", err))
+			}
+			for k := range cm.Blobs {
+				ctx.CompMeta.BlobDone(k, fmt.Sprintf("https://last.img/skip/it:%s", filepath.Base(incFile)))
+			}
 		}
 	}
 
-	if SQUASHFS {
-		ctx.Temp.SavePath(workName)
-		ctx.CreateSquashfsTar(TEMP_DIR, workName, "")
-	} else {
-		if CONF.SingleFile {
-			ctx.CreateSingleWriter(pathname, workName, "tar")
-		} else {
-			ctx.CreateTarWriter(pathname, workName, "tar", CONF.MaxConn)
-		}
-	}
 	for _, rawURL := range imgList {
 		src, _ := GenRepoUrl(srcRepo.Registry, "", "", rawURL)
-		c.GenerateOfflineDownTask(src, srcRepo.User, srcRepo.Password, srcRepo.Proxy)
+		c.GenerateOfflineDownTask(src, srcRepo.User, srcRepo.Password, srcRepo.Proxy, pathname)
 	}
 	startReport(ctx)
 	ctx.UpdateTotalTask(c.TaskLen())
 	c.Run()
 	end = true
-	incomplete := c.FailedTaskLen() > 0 || ctx.Cancel()
-	if ctx.SingleWriter != nil {
-		ctx.SingleWriter.SetQuit()
-		ctx.SingleWriter.Run()
-		if incomplete {
-			ctx.SingleWriter.Discard()
-		} else {
-			ctx.SingleWriter.SaveDockerMeta(ctx.CompMeta)
-		}
-	} else if incomplete {
-		ctx.DiscardTarWriters()
-	} else {
-		ctx.CloseTarWriter()
+	if c.FailedTaskLen() > 0 || ctx.Cancel() {
+		return ctx.Errorf(I18n.Sprintf("Download incomplete, %v images failed and their packages were discarded", c.FailedTaskLen()))
 	}
-	if incomplete {
-		return ctx.Errorf(I18n.Sprintf("Download incomplete, discarded package: %s", workName))
-	}
-
-	if ctx.SquashfsTar != nil {
-		ctx.Info(I18n.Sprintf("Mksquashfs Compress Start"))
-		err := MakeSquashfs(ctx.GetLogger(), filepath.Join(TEMP_DIR, workName), filepath.Join(pathname, workName+".squashfs"))
-		ctx.Info(I18n.Sprintf("Mksquashfs Compress End"))
-		if err != nil {
-			ctx.Error(I18n.Sprintf("Mksquashfs compress failed with %v", err))
-			return err
-		} else {
-			ctx.CompMeta.AddDatafile(workName+".squashfs", 0)
-		}
-	}
-
-	WriteMetaFile(ctx, pathname, workName)
 	return nil
 }
 
+// metaPack is one image meta file(*meta.yaml) with its data files, they may
+// live in different directories.
+type metaPack struct {
+	cm   *CompressionMetadata
+	path string
+	sfs  *SquashfsTar
+}
+
 func upload(ctx *TaskContext) error {
-	b, err := ioutil.ReadFile(*flConfImg)
-	if err != nil {
-		return ctx.Errorf(I18n.Sprintf("Open file failed: %v", err))
-	}
-	cm := new(CompressionMetadata)
-	err = yaml.Unmarshal(b, cm)
-	if err != nil {
-		return ctx.Errorf(I18n.Sprintf("Parse file failed(version incompatible or file corrupt?): %v", err))
-	}
-	pathname := filepath.Dir(*flConfImg)
-
-	ctx.CompMeta = cm
-
-	for k, v := range cm.Datafiles {
-		f, err := os.Stat(filepath.Join(pathname, k))
-		if err != nil && os.IsNotExist(err) {
-			return ctx.Errorf(I18n.Sprintf("Datafile %s missing", filepath.Join(pathname, k)))
-
-		} else if f.Size() != v {
-			return ctx.Errorf(I18n.Sprintf("Datafile %s mismatch in size, origin: %v, now: %v", filepath.Join(pathname, k), v, f.Size()))
-		}
-	}
-
+	var packs []*metaPack
 	var srcImgUrlList []string
-	for k := range cm.Manifests {
-		srcImgUrlList = append(srcImgUrlList, k)
+
+	for _, metaFile := range strings.Split(*flConfImg, ",") {
+		metaFile = strings.TrimSpace(metaFile)
+		if len(metaFile) == 0 {
+			continue
+		}
+		b, err := ioutil.ReadFile(metaFile)
+		if err != nil {
+			return ctx.Errorf(I18n.Sprintf("Open file failed: %v", err))
+		}
+		cm := new(CompressionMetadata)
+		err = yaml.Unmarshal(b, cm)
+		if err != nil {
+			return ctx.Errorf(I18n.Sprintf("Parse file failed(version incompatible or file corrupt?): %v", err))
+		}
+		pathname := filepath.Dir(metaFile)
+
+		for k, v := range cm.Datafiles {
+			f, err := os.Stat(filepath.Join(pathname, k))
+			if err != nil && os.IsNotExist(err) {
+				return ctx.Errorf(I18n.Sprintf("Datafile %s missing", filepath.Join(pathname, k)))
+
+			} else if f.Size() != v {
+				return ctx.Errorf(I18n.Sprintf("Datafile %s mismatch in size, origin: %v, now: %v", filepath.Join(pathname, k), v, f.Size()))
+			}
+		}
+
+		for k := range cm.Manifests {
+			srcImgUrlList = append(srcImgUrlList, k)
+		}
+		packs = append(packs, &metaPack{cm: cm, path: pathname})
 	}
-	ctx.Info(I18n.Sprintf("The img file contains %v images:\n%s", len(cm.Manifests), strings.Join(srcImgUrlList, "\n")))
+	if len(packs) == 0 {
+		return ctx.Errorf(I18n.Sprintf("Open file failed: %v", *flConfImg))
+	}
+
+	ctx.Info(I18n.Sprintf("The img file contains %v images:\n%s", len(srcImgUrlList), strings.Join(srcImgUrlList, "\n")))
 
 	if len(*flConfLst) > 0 {
 		readImgList(ctx)
@@ -530,24 +498,31 @@ func upload(ctx *TaskContext) error {
 		getInputList(strings.Join(srcImgUrlList, "\n")) // if no input list then take the original
 	}
 
-	if ctx.CompMeta.Compressor == "squashfs" {
+	for i, p := range packs {
+		if p.cm.Compressor != "squashfs" {
+			continue
+		}
 		var filename string
-		for k := range cm.Datafiles {
+		for k := range p.cm.Datafiles {
 			filename = k
 		}
-		workName := strings.TrimSuffix(filename, ".squashfs")
+		workName := strings.TrimSuffix(filename, ".squashfs") + "_" + strconv.Itoa(i)
+		var err error
 		if !TestSquashfs() || strings.Contains(CONF.Squashfs, "stream") {
-			err = ctx.CreateSquashfsTar(TEMP_DIR, workName, filepath.Join(pathname, filename))
+			p.sfs, err = NewSquashfsTar(TEMP_DIR, workName, filepath.Join(p.path, filename))
 			if err != nil {
 				return ctx.Errorf(I18n.Sprintf("Unsquashfs uncompress failed with %v", err))
 			}
 		} else {
-			ctx.CreateSquashfsTar(TEMP_DIR, workName, "")
+			p.sfs, err = NewSquashfsTar(TEMP_DIR, workName, "")
+			if err != nil {
+				return ctx.Errorf(I18n.Sprintf("Unsquashfs uncompress failed with %v", err))
+			}
 			ctx.Info(I18n.Sprintf("Unsquashfs uncompress Start"))
 			if strings.Contains(CONF.Squashfs, "nocmd") {
-				err = UnSquashfs(ctx.GetLogger(), filepath.Join(TEMP_DIR, workName), filepath.Join(pathname, filename), true)
+				err = UnSquashfs(ctx.GetLogger(), filepath.Join(TEMP_DIR, workName), filepath.Join(p.path, filename), true)
 			} else {
-				err = UnSquashfs(ctx.GetLogger(), filepath.Join(TEMP_DIR, workName), filepath.Join(pathname, filename), false)
+				err = UnSquashfs(ctx.GetLogger(), filepath.Join(TEMP_DIR, workName), filepath.Join(p.path, filename), false)
 				ctx.Temp.SavePath(workName)
 			}
 			ctx.Info(I18n.Sprintf("Unsquashfs uncompress End"))
@@ -557,42 +532,35 @@ func upload(ctx *TaskContext) error {
 		}
 	}
 
+	findPack := func(url string) *metaPack {
+		for _, p := range packs {
+			if _, ok := p.cm.Manifests[url]; ok {
+				return p
+			}
+		}
+		return nil
+	}
+
 	c, _ := NewClient(CONF.MaxConn, CONF.Retries, ctx)
 	for _, rawURL := range imgList {
 		src, dst := GenRepoUrl("", dstRepo.Registry, dstRepo.Repository, rawURL)
+		p := findPack(src)
+		if p == nil {
+			c.PutAInvalidTask(src)
+			ctx.Error(I18n.Sprintf("Url %s not found in the meta file, skipped", src))
+			continue
+		}
 		if dstRepo.Name == "docker" || dstRepo.Name == "ctr" {
 			ctx.DockerTarget = dstRepo.Name
-			c.GenerateOfflineUploadTask(src, "", pathname, dstRepo.User, dstRepo.Password, dstRepo.Proxy)
+			c.GenerateOfflineUploadTask(src, "", p.path, dstRepo.User, dstRepo.Password, dstRepo.Proxy, p.cm, p.sfs)
 		} else {
-			c.GenerateOfflineUploadTask(src, dst, pathname, dstRepo.User, dstRepo.Password, dstRepo.Proxy)
+			c.GenerateOfflineUploadTask(src, dst, p.path, dstRepo.User, dstRepo.Password, dstRepo.Proxy, p.cm, p.sfs)
 		}
 	}
 	ctx.UpdateTotalTask(c.TaskLen())
 	startReport(ctx)
 	c.Run()
 	end = true
-	return nil
-}
-
-func WriteMetaFile(ctx *TaskContext, pathname string, filename string) error {
-	for k := range ctx.CompMeta.Datafiles {
-		i, err := os.Stat(filepath.Join(pathname, k))
-		if err != nil {
-			return ctx.Errorf(I18n.Sprintf("Stat data file failed: %v", err))
-		}
-		ctx.CompMeta.AddDatafile(k, i.Size())
-	}
-	b, err := yaml.Marshal(ctx.CompMeta)
-	if err != nil {
-		return ctx.Errorf(I18n.Sprintf("Save meta yaml file failed: %v", err))
-	}
-	metaFile := filepath.Join(pathname, filename+"_meta.yaml")
-	err = ioutil.WriteFile(metaFile, b, os.ModePerm)
-	if err != nil {
-		return ctx.Errorf(I18n.Sprintf("Save meta yaml file failed:%s", err))
-	} else {
-		ctx.Info(I18n.Sprintf("Create meta file: %s", metaFile))
-	}
 	return nil
 }
 

@@ -137,7 +137,7 @@ func (c *Client) GenerateOnlineTask(imgSrc string, userSrc string, pswdStr strin
 	return nil
 }
 
-func (c *Client) GenerateOfflineDownTask(url string, username string, password string, proxy string) error {
+func (c *Client) GenerateOfflineDownTask(url string, username string, password string, proxy string, pathname string) error {
 	srcURL, err := NewRepoURL(strings.TrimPrefix(strings.TrimPrefix(url, "https://"), "http://"))
 	if err != nil {
 		c.PutAInvalidTask(url)
@@ -150,12 +150,19 @@ func (c *Client) GenerateOfflineDownTask(url string, username string, password s
 		return c.ctx.Errorf(I18n.Sprintf("Url %s format error: %v, skipped", url, err))
 	}
 
-	c.PutATask(NewOfflineDownTask(c.ctx, url, is))
+	format := "tar"
+	if SQUASHFS {
+		format = "squashfs"
+	} else if CONF.DockerFile {
+		format = "docker"
+	}
+
+	c.PutATask(NewOfflineDownTask(c.ctx, url, is, pathname, format))
 	c.ctx.Info(I18n.Sprintf("Generated a download task for %s", srcURL.GetURL()))
 	return nil
 }
 
-func (c *Client) GenerateOfflineUploadTask(srcUrl string, url string, path string, username string, password string, proxy string) error {
+func (c *Client) GenerateOfflineUploadTask(srcUrl string, url string, path string, username string, password string, proxy string, cm *CompressionMetadata, sfs *SquashfsTar) error {
 	var ids *ImageDestination
 	if url != "" {
 		dstURL, _ := NewRepoURL(strings.TrimPrefix(strings.TrimPrefix(url, "https://"), "http://"))
@@ -166,7 +173,7 @@ func (c *Client) GenerateOfflineUploadTask(srcUrl string, url string, path strin
 			return c.ctx.Errorf(I18n.Sprintf("Url %s format error: %v, skipped", url, err))
 		}
 	}
-	c.PutATask(NewOfflineUploadTask(c.ctx, ids, srcUrl, path))
+	c.PutATask(NewOfflineUploadTask(c.ctx, ids, srcUrl, path, cm, sfs))
 	if url == "" {
 		c.ctx.Info(I18n.Sprintf("Generated a upload task for %s", srcUrl))
 	} else {

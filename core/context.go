@@ -3,9 +3,6 @@ package core
 import (
 	"context"
 	"fmt"
-	"os"
-	"path/filepath"
-	"strconv"
 	"time"
 )
 
@@ -29,10 +26,7 @@ type TaskContext struct {
 	Cache        *LocalCache
 	Temp         *LocalTemp
 	History      *History
-	TarWriter    []*ImageCompressedTarWriter
-	SingleWriter *SingleTarWriter
 	CompMeta     *CompressionMetadata
-	SquashfsTar  *SquashfsTar
 	Context      context.Context
 	CancelFunc   context.CancelFunc
 	Notify       Notify
@@ -186,68 +180,14 @@ func (t *TaskContext) Reset() {
 	t.doneTask = 0
 	t.imgTotal = 0
 	t.imgDone = 0
-	t.SingleWriter = nil
-	t.TarWriter = nil
 	t.CompMeta = nil
-	t.SquashfsTar = nil
 	t.Context, t.CancelFunc = context.WithCancel(context.Background())
-}
-
-func (t *TaskContext) CloseTarWriter() {
-	for _, i := range t.TarWriter {
-		i.Close()
-	}
-	t.TarWriter = nil
-}
-
-// DiscardTarWriters closes and removes all per-thread data files of an
-// incomplete download so they cannot be mistaken for a usable package.
-func (t *TaskContext) DiscardTarWriters() {
-	for _, w := range t.TarWriter {
-		name := w.file.Name()
-		w.Close()
-		os.Remove(name)
-	}
-	t.TarWriter = nil
-}
-
-func (t *TaskContext) CreateSquashfsTar(tempPath string, workPath string, squashfsFileName string) error {
-	var err error
-	t.SquashfsTar, err = NewSquashfsTar(tempPath, workPath, squashfsFileName)
-	return err
-}
-
-func (t *TaskContext) CreateSingleWriter(pathname string, filename string, compression string) error {
-	var err error
-	if CONF.DockerFile {
-		filename = filename + "_docker"
-	}
-	tarName := filename + "." + compression
-	t.Info(I18n.Sprintf("Create data file: %s", tarName))
-	t.CompMeta.AddDatafile(tarName, 0)
-	t.SingleWriter, err = NewSingleTarWriter(t, filepath.Join(pathname, tarName), compression)
-	return err
 }
 
 func (t *TaskContext) CreateCompressionMetadata(compressor string) error {
 	var err error
 	t.CompMeta, err = NewCompressionMetadata(compressor)
 	return err
-}
-
-func (t *TaskContext) CreateTarWriter(pathname string, filename string, compression string, num int) error {
-	t.TarWriter = make([]*ImageCompressedTarWriter, num)
-	for i := range t.TarWriter {
-		tarName := filename + "_" + strconv.Itoa(i) + "." + compression
-		t.Info(I18n.Sprintf("Create data file: %s", tarName))
-		t.CompMeta.AddDatafile(tarName, 0)
-		tar, err := NewImageCompressedTarWriter(filepath.Join(pathname, tarName), compression)
-		if err != nil {
-			return err
-		}
-		t.TarWriter[i] = tar
-	}
-	return nil
 }
 
 func (t *TaskContext) UpdateFailedTask(n int) {

@@ -4,7 +4,6 @@ import (
 	"archive/tar"
 	"bytes"
 	"compress/gzip"
-	"container/list"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -13,7 +12,6 @@ import (
 	"os/exec"
 	"strings"
 	"sync"
-	"time"
 
 	log "github.com/cihub/seelog"
 	"github.com/containers/image/v5/types"
@@ -28,20 +26,23 @@ type CompressionMetadata struct {
 	Compressor string
 	Blobs      map[string][]string
 	Manifests  map[string]string
-	BlobDoing  map[string]int
+	// SubManifests holds the member manifests of a manifest list(multi-arch
+	// image): image url -> member digest -> manifest json. Empty for single
+	// arch images, old meta files without it are still readable.
+	SubManifests map[string]map[string]string `yaml:"submanifests,omitempty"`
 }
 
 func NewCompressionMetadata(compressor string) (*CompressionMetadata, error) {
 	blobs := make(map[string][]string)
 	manifests := make(map[string]string)
 	datafiles := make(map[string]int64)
-	blobDoing := make(map[string]int)
+	subManifests := make(map[string]map[string]string)
 	return &CompressionMetadata{
-		Blobs:      blobs,
-		Manifests:  manifests,
-		Datafiles:  datafiles,
-		Compressor: compressor,
-		BlobDoing:  blobDoing,
+		Blobs:        blobs,
+		Manifests:    manifests,
+		Datafiles:    datafiles,
+		Compressor:   compressor,
+		SubManifests: subManifests,
 	}, nil
 }
 
@@ -50,6 +51,12 @@ func (c *CompressionMetadata) BlobExists(sha256 string) bool {
 	defer c.m.Unlock()
 	_, ok := c.Blobs[sha256]
 	return ok
+}
+
+func (c *CompressionMetadata) BlobRefs(sha256 string) []string {
+	c.m.Lock()
+	defer c.m.Unlock()
+	return c.Blobs[sha256]
 }
 
 func (c *CompressionMetadata) BlobDone(sha256 string, ref string) {
@@ -62,158 +69,28 @@ func (c *CompressionMetadata) BlobDone(sha256 string, ref string) {
 	c.Blobs[sha256] = append(v, ref)
 }
 
-func (c *CompressionMetadata) BlobStart(sha256 string, tid int) bool {
-	c.m.Lock()
-	defer c.m.Unlock()
-	_, ok := c.BlobDoing[sha256]
-	if !ok {
-		c.BlobDoing[sha256] = tid
-		return false
-	} else {
-		return true
-	}
-}
-
-func (c *CompressionMetadata) ClearDoing(tid int) {
-	c.m.Lock()
-	defer c.m.Unlock()
-	for k, v := range c.BlobDoing {
-		if v == tid {
-			delete(c.BlobDoing, k)
-		}
-	}
-}
-
 func (c *CompressionMetadata) AddImage(name string, manifest string) {
 	c.m.Lock()
 	defer c.m.Unlock()
 	c.Manifests[name] = manifest
 }
 
+// AddSubManifest records a member manifest of a manifest list image
+func (c *CompressionMetadata) AddSubManifest(url string, digest string, manifest string) {
+	c.m.Lock()
+	defer c.m.Unlock()
+	subs := c.SubManifests[url]
+	if subs == nil {
+		subs = make(map[string]string)
+		c.SubManifests[url] = subs
+	}
+	subs[digest] = manifest
+}
+
 func (c *CompressionMetadata) AddDatafile(name string, num int64) {
 	c.m.Lock()
 	defer c.m.Unlock()
 	c.Datafiles[name] = num
-}
-
-type SingleTarWriter struct {
-	m        sync.Mutex
-	t        *ImageCompressedTarWriter
-	d        *DockerSaver
-	todo     *list.List
-	quit     bool
-	filename string
-}
-
-func NewSingleTarWriter(ctx *TaskContext, filename string, compression string) (*SingleTarWriter, error) {
-	var t *ImageCompressedTarWriter
-	var d *DockerSaver
-	var err error
-	if CONF.DockerFile {
-		d = NewDockerSaver(ctx, filename)
-	} else {
-		t, err = NewImageCompressedTarWriter(filename, compression)
-		if err != nil {
-			return nil, err
-		}
-	}
-
-	return &SingleTarWriter{
-		todo:     list.New(),
-		quit:     false,
-		t:        t,
-		d:        d,
-		filename: filename,
-	}, nil
-}
-
-func (s *SingleTarWriter) PutFile(filename string) {
-	s.m.Lock()
-	defer s.m.Unlock()
-	s.todo.PushBack(filename)
-}
-
-func (s *SingleTarWriter) takeFile() (string, bool) {
-	s.m.Lock()
-	defer s.m.Unlock()
-	file := s.todo.Front()
-	if file == nil {
-		return "", true
-	}
-	s.todo.Remove(file)
-	return file.Value.(string), false
-}
-
-func (s *SingleTarWriter) Run() {
-	for {
-		filename, empty := s.takeFile()
-		if empty {
-			if s.quit {
-				break
-			} else {
-				time.Sleep(1 * time.Second)
-				continue
-			}
-		} else {
-			file, err := os.Open(filename)
-			if err != nil {
-				panic(err)
-			}
-			ff, err := file.Stat()
-			if err != nil {
-				panic(err)
-			}
-			if s.t != nil {
-				err = s.t.AppendFileStream(ff.Name(), ff.Size(), file)
-				s.t.Flush()
-			} else if s.d != nil {
-				hex := ff.Name()[0:strings.Index(ff.Name(), ".")]
-				if strings.HasSuffix(ff.Name(), ".json") {
-					err = s.d.AppendFileStream(ff.Name(), ff.Size(), file)
-				} else if strings.HasSuffix(ff.Name(), ".tar.gz") {
-					err = s.d.AppendFileStream(hex+"/"+"layer.tar.gz", ff.Size(), file)
-				} else {
-					err = s.d.AppendFileStream(hex+"/"+"layer.raw", ff.Size(), file)
-				}
-			}
-			if err != nil {
-				panic(err)
-			}
-		}
-	}
-	if s.t != nil {
-		s.t.Close()
-	}
-}
-
-func (s *SingleTarWriter) SaveDockerMeta(cm *CompressionMetadata) {
-	if s.d == nil {
-		return
-	}
-	for k, v := range cm.Manifests {
-		m := Manifest{}
-		manifestByte := []byte(v)
-		json.Unmarshal(manifestByte, &m)
-		s.d.AppendMeta(&m, k)
-	}
-	s.d.Close()
-}
-
-func (s *SingleTarWriter) SetQuit() {
-	s.quit = true
-}
-
-// Discard drops an incomplete package: close without writing any metadata
-// (a manifest.json referencing missing blobs would break docker load) and
-// remove the data file. Run must have returned before calling it.
-func (s *SingleTarWriter) Discard() {
-	if s.d != nil {
-		s.d.tarWriter.Close()
-		s.d.cmdWriter.Close()
-	}
-	if s.filename != "" {
-		os.Remove(s.filename)
-	}
 }
 
 type ImageCompressedTarWriter struct {
@@ -225,7 +102,7 @@ type ImageCompressedTarWriter struct {
 func NewImageCompressedTarWriter(filename string, compression string) (*ImageCompressedTarWriter, error) {
 	file, err := os.Create(filename)
 	if err != nil {
-		panic(err)
+		return nil, err
 	}
 
 	var compressor io.WriteCloser
@@ -469,6 +346,12 @@ func (d *DockerSaver) Close() {
 }
 
 func (d *DockerSaver) AppendMeta(m *Manifest, url string) {
+	if len(m.Layers) == 0 {
+		// not a usable image manifest (e.g. an unsupported format), skip it
+		// instead of writing a broken entry into manifest.json
+		log.Warnf("Skip manifest without layers of %s in docker format", url)
+		return
+	}
 	imgUrl := strings.TrimPrefix(strings.TrimPrefix(url, "https://"), "http://")
 	manifest_json := make(map[string]interface{})
 	manifest_json["Config"] = m.Config.Digest.Hex() + ".json"

@@ -121,28 +121,6 @@ func (mw *MyMainWindow) checkConnectivity(needSrc, needDst bool, mode string) bo
 	return true
 }
 
-func (mw *MyMainWindow) StatDatafiles(pathname string, filename string) error {
-	for k := range mw.ctx.CompMeta.Datafiles {
-		i, err := os.Stat(filepath.Join(pathname, k))
-		if err != nil {
-			return mw.ctx.Errorf(I18n.Sprintf("Stat data file failed: %v", err))
-		}
-		mw.ctx.CompMeta.AddDatafile(k, i.Size())
-	}
-	b, err := yaml.Marshal(mw.ctx.CompMeta)
-	if err != nil {
-		return mw.ctx.Errorf(I18n.Sprintf("Save meta yaml file failed: %v", err))
-	}
-	metaFile := filepath.Join(pathname, filename+"_meta.yaml")
-	err = ioutil.WriteFile(metaFile, b, os.ModePerm)
-	if err != nil {
-		return mw.ctx.Errorf(I18n.Sprintf("Save meta yaml file failed: %v", err))
-	} else {
-		mw.ctx.Info(I18n.Sprintf("Create meta file: %s", metaFile))
-	}
-	return nil
-}
-
 func (mw *MyMainWindow) getInputList() []string {
 	var list []string
 
@@ -334,31 +312,11 @@ func (mw *MyMainWindow) Download() {
 		return
 	}
 
-	var prefixPathname string
-	var prefixFilename string
-	if len(CONF.OutPrefix) > 0 {
-		prefixPathIdx := strings.LastIndex(CONF.OutPrefix, string(os.PathSeparator))
-		if prefixPathIdx > 0 {
-			prefixPathname = CONF.OutPrefix[0:prefixPathIdx]
-			prefixFilename = CONF.OutPrefix[prefixPathIdx+1:]
-		}
-	}
-
+	prefixPathname, _ := OutPrefixSplit()
 	pathname := filepath.Join(HOME, time.Now().Format("20060102"), prefixPathname)
 	_, err = os.Stat(pathname)
 	if os.IsNotExist(err) {
 		os.MkdirAll(pathname, os.ModePerm)
-	}
-
-	var workName string
-	if mw.increment {
-		workName = time.Now().Format("img_incr_200601021504")
-	} else {
-		workName = time.Now().Format("img_full_200601021504")
-	}
-
-	if len(prefixFilename) > 0 {
-		workName = prefixFilename + "_" + workName
 	}
 
 	mw.ctx.CreateCompressionMetadata(mw.compressor)
@@ -395,80 +353,24 @@ func (mw *MyMainWindow) Download() {
 		}
 	}
 
-	if SQUASHFS {
-		mw.ctx.Temp.SavePath(workName)
-		mw.ctx.CreateSquashfsTar(TEMP_DIR, workName, "")
-	} else {
-		if mw.singleFile {
-			mw.ctx.CreateSingleWriter(pathname, workName, mw.compressor)
-		} else {
-			mw.ctx.CreateTarWriter(pathname, workName, mw.compressor, mw.maxConn)
-		}
-	}
-
 	go func() {
 		mw.btnDownload.SetEnabled(false)
+		defer mw.btnDownload.SetEnabled(true)
 		for _, rawURL := range imgList {
 			if mw.ctx.Cancel() {
 				mw.ctx.Errorf(I18n.Sprintf("User cancelled..."))
 				break
 			}
-			src, _ := GenRepoUrl(mw.srcRepo.Registry, mw.dstRepo.Registry, mw.dstRepo.Repository, rawURL)
-			c.GenerateOfflineDownTask(src, mw.srcRepo.User, mw.srcRepo.Password, mw.srcRepo.Proxy)
+			src, _ := GenRepoUrl(mw.srcRepo.Registry, "", "", rawURL)
+			c.GenerateOfflineDownTask(src, mw.srcRepo.User, mw.srcRepo.Password, mw.srcRepo.Proxy, pathname)
 		}
 		mw.ctx.UpdateTotalTask(c.TaskLen())
 		c.Run()
-		incomplete := c.FailedTaskLen() > 0 || mw.ctx.Cancel()
-		if mw.ctx.SingleWriter != nil {
-			time.Sleep(1 * time.Second)
-			mw.ctx.SingleWriter.SetQuit()
-		} else if mw.ctx.TarWriter != nil {
-			if incomplete {
-				mw.ctx.DiscardTarWriters()
-			} else {
-				mw.ctx.CloseTarWriter()
-			}
+		if c.FailedTaskLen() > 0 || mw.ctx.Cancel() {
+			mw.ctx.Errorf(I18n.Sprintf("Download incomplete, %v images failed and their packages were discarded", c.FailedTaskLen()))
 		}
-
-		if mw.ctx.SingleWriter == nil {
-			if incomplete {
-				mw.ctx.Errorf(I18n.Sprintf("Download incomplete, discarded package: %s", workName))
-				mw.EndAction()
-				mw.btnDownload.SetEnabled(true)
-				return
-			}
-			if mw.ctx.SquashfsTar != nil {
-				mw.ctx.Info(I18n.Sprintf("Mksquashfs Compress Start"))
-				err := MakeSquashfs(mw.ctx.GetLogger(), filepath.Join(TEMP_DIR, workName), filepath.Join(pathname, workName+".squashfs"))
-				mw.ctx.Info(I18n.Sprintf("Mksquashfs Compress End"))
-				if err != nil {
-					mw.ctx.Error(I18n.Sprintf("Mksquashfs compress failed with %v", err))
-					walk.MsgBox(mw.mainWindow, I18n.Sprintf("ERROR"),
-						I18n.Sprintf("Mksquashfs compress failed with %v", err), walk.MsgBoxIconStop)
-					return
-				} else {
-					mw.ctx.CompMeta.AddDatafile(workName+".squashfs", 0)
-				}
-			}
-			mw.StatDatafiles(pathname, workName)
-			mw.EndAction()
-			mw.btnDownload.SetEnabled(true)
-		}
+		mw.EndAction()
 	}()
-	if mw.ctx.SingleWriter != nil {
-		go func() {
-			mw.ctx.SingleWriter.Run()
-			if c.FailedTaskLen() > 0 || mw.ctx.Cancel() {
-				mw.ctx.SingleWriter.Discard()
-				mw.ctx.Errorf(I18n.Sprintf("Download incomplete, discarded package: %s", workName))
-			} else {
-				mw.ctx.SingleWriter.SaveDockerMeta(mw.ctx.CompMeta)
-				mw.StatDatafiles(pathname, workName)
-			}
-			mw.EndAction()
-			mw.btnDownload.SetEnabled(true)
-		}()
-	}
 }
 
 func (mw *MyMainWindow) Upload() {
@@ -547,24 +449,29 @@ func (mw *MyMainWindow) Upload() {
 		if !mw.checkConnectivity(false, true, I18n.Sprintf("Upload mode requires the target registry online.")) {
 			return
 		}
-		mw.ctx.CompMeta = cm
+		var sfs *SquashfsTar
 		imgList := mw.getInputList()
 
-		if mw.ctx.CompMeta.Compressor == "squashfs" {
+		if cm.Compressor == "squashfs" {
 			var filename string
 			for k := range cm.Datafiles {
 				filename = k
 			}
 			workName := strings.TrimSuffix(filename, ".squashfs")
 			if !TestSquashfs() || strings.Contains(CONF.Squashfs, "stream") {
-				err = mw.ctx.CreateSquashfsTar(TEMP_DIR, workName, filepath.Join(mw.pathUpload, filename))
+				sfs, err = NewSquashfsTar(TEMP_DIR, workName, filepath.Join(mw.pathUpload, filename))
 				if err != nil {
 					walk.MsgBox(mw.mainWindow, I18n.Sprintf("ERROR"),
 						I18n.Sprintf("Unsquashfs uncompress failed with %v", err), walk.MsgBoxIconStop)
 					return
 				}
 			} else {
-				mw.ctx.CreateSquashfsTar(TEMP_DIR, workName, "")
+				sfs, err = NewSquashfsTar(TEMP_DIR, workName, "")
+				if err != nil {
+					walk.MsgBox(mw.mainWindow, I18n.Sprintf("ERROR"),
+						I18n.Sprintf("Unsquashfs uncompress failed with %v", err), walk.MsgBoxIconStop)
+					return
+				}
 				mw.ctx.Info(I18n.Sprintf("Unsquashfs uncompress Start"))
 				if strings.Contains(CONF.Squashfs, "nocmd") {
 					err = UnSquashfs(mw.ctx.GetLogger(), filepath.Join(TEMP_DIR, workName), filepath.Join(mw.pathUpload, filename), true)
@@ -597,7 +504,7 @@ func (mw *MyMainWindow) Upload() {
 				return
 			}
 			src, dst := GenRepoUrl("", mw.dstRepo.Registry, mw.dstRepo.Repository, rawURL)
-			c.GenerateOfflineUploadTask(src, dst, mw.pathUpload, mw.dstRepo.User, mw.dstRepo.Password, mw.dstRepo.Proxy)
+			c.GenerateOfflineUploadTask(src, dst, mw.pathUpload, mw.dstRepo.User, mw.dstRepo.Password, mw.dstRepo.Proxy, cm, sfs)
 		}
 
 		mw.ctx.UpdateTotalTask(c.TaskLen())

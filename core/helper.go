@@ -4,6 +4,7 @@ import (
 	"io/ioutil"
 	"path/filepath"
 	"strings"
+	"sync"
 
 	"gopkg.in/yaml.v2"
 )
@@ -81,6 +82,39 @@ func CheckInvalidChar(text string) bool {
 		return r < ' ' || r > '~'
 	}
 	return strings.IndexFunc(text, f) != -1
+}
+
+// OutPrefixSplit splits CONF.OutPrefix into a subdirectory part and a filename prefix part.
+func OutPrefixSplit() (dir string, prefix string) {
+	p := CONF.OutPrefix
+	if p == "" {
+		return "", ""
+	}
+	if idx := strings.LastIndexAny(p, `/\`); idx > 0 {
+		return p[:idx], p[idx+1:]
+	}
+	return "", p
+}
+
+// sanitizeFilename replaces characters that are invalid in file names.
+func sanitizeFilename(name string) string {
+	return strings.Map(func(r rune) rune {
+		if r < 0x20 || strings.ContainsRune(`<>:"/\|?*`, r) {
+			return '_'
+		}
+		return r
+	}, name)
+}
+
+var imageFileLocks sync.Map
+
+// lockImageFile serializes writers of the same output file so that a duplicate
+// image name safely overwrites the previous file, and returns the unlock func.
+func lockImageFile(key string) func() {
+	v, _ := imageFileLocks.LoadOrStore(key, new(sync.Mutex))
+	m := v.(*sync.Mutex)
+	m.Lock()
+	return m.Unlock
 }
 
 // "Http" endpoint or Skip TLS Verify

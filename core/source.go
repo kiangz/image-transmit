@@ -28,7 +28,7 @@ type ImageSource struct {
 // NewImageSource generates a PullTask by repository, the repository string must include "tag",
 // if username or password ids empty, access to repository will be anonymous.
 // a repository string ids the rest part of the images url except "tag" and "registry"
-func NewImageSource(pCtx context.Context, registry, repository, tag, username, password string, insecure bool, proxy string) (*ImageSource, error) {
+func NewImageSource(pCtx context.Context, registry, repository, tag, username, password string, insecure bool, proxy string, hosts map[string]string) (*ImageSource, error) {
 	if CheckIfIncludeTag(repository) {
 		return nil, fmt.Errorf("repository string should not include tag")
 	}
@@ -62,6 +62,7 @@ func NewImageSource(pCtx context.Context, registry, repository, tag, username, p
 	if proxyURL != nil {
 		ctx = tlsclientconfig.WithProxy(ctx, proxyURL)
 	}
+	ctx = tlsclientconfig.WithHosts(ctx, hosts)
 	if username != "" && password != "" {
 		sysctx.DockerAuthConfig = &types.DockerAuthConfig{
 			Username: username,

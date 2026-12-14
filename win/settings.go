@@ -272,7 +272,7 @@ func (sd *settingsDialog) deleteRepo(target bool) {
 
 func (sd *settingsDialog) editRepoDialog(repo *Repo, target bool, title string) bool {
 	var dlg *walk.Dialog
-	var leName, leRegistry, leUser, lePassword, leProxy, leRepository *walk.LineEdit
+	var leName, leRegistry, leUser, lePassword, leProxy, leHosts, leRepository *walk.LineEdit
 
 	children := []Widget{
 		Label{Text: I18n.Sprintf("Name:")},
@@ -285,6 +285,8 @@ func (sd *settingsDialog) editRepoDialog(repo *Repo, target bool, title string) 
 		LineEdit{AssignTo: &lePassword, Text: repo.Password, PasswordMode: true},
 		Label{Text: I18n.Sprintf("Proxy:")},
 		LineEdit{AssignTo: &leProxy, Text: repo.Proxy, CueBanner: I18n.Sprintf("optional, e.g. socks5://127.0.0.1:1080")},
+		Label{Text: I18n.Sprintf("Hosts:")},
+		LineEdit{AssignTo: &leHosts, Text: FormatHosts(repo.Hosts), CueBanner: I18n.Sprintf("optional, e.g. gs-yt-core-41-63=harbor.example.com")},
 	}
 	if target {
 		children = append(children,
@@ -312,11 +314,17 @@ func (sd *settingsDialog) editRepoDialog(repo *Repo, target bool, title string) 
 					}
 					proxy = p
 				}
+				hosts, err := ParseHosts(leHosts.Text())
+				if err != nil {
+					walk.MsgBox(dlg, title, fmt.Sprint(err), walk.MsgBoxIconStop)
+					return
+				}
 				repo.Name = strings.TrimSpace(leName.Text())
 				repo.Registry = registry
 				repo.User = leUser.Text()
 				repo.Password = lePassword.Text()
 				repo.Proxy = proxy
+				repo.Hosts = hosts
 				if target {
 					repo.Repository = strings.TrimSpace(leRepository.Text())
 				}

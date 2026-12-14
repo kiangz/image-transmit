@@ -10,7 +10,7 @@ import (
 	"github.com/containers/image/v5/pkg/tlsclientconfig"
 )
 
-func PingRegistry(registry string, insecure bool, proxy string) error {
+func PingRegistry(registry string, insecure bool, proxy string, hosts map[string]string) error {
 	registry = strings.TrimPrefix(strings.TrimPrefix(registry, "https://"), "http://")
 	registry = strings.TrimSuffix(registry, "/")
 
@@ -25,7 +25,7 @@ func PingRegistry(registry string, insecure bool, proxy string) error {
 	} else {
 		tr.Proxy = nil
 	}
-	client := &http.Client{Transport: tr, Timeout: 10 * time.Second}
+	client := &http.Client{Transport: tlsclientconfig.NewHostsTransport(tr, hosts), Timeout: 10 * time.Second}
 
 	resp, err := client.Get(fmt.Sprintf("https://%s/v2/", registry))
 	if err != nil && insecure {

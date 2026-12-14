@@ -98,6 +98,14 @@ func main() {
 		return
 	}
 
+	if err := InitRepoHosts(); err != nil {
+		walk.MsgBox(nil,
+			I18n.Sprintf("Configuration File Error"),
+			fmt.Sprint(err),
+			walk.MsgBoxIconStop)
+		return
+	}
+
 	if CONF.Interval > 0 {
 		INTERVAL = CONF.Interval
 	}
@@ -310,6 +318,9 @@ func main() {
 	for _, repo := range append(append([]Repo{}, CONF.SrcRepos...), CONF.DstRepos...) {
 		if repo.Proxy != "" {
 			mw.ctx.Info(I18n.Sprintf("Repository %s using proxy: %s", repo.Registry, repo.Proxy))
+		}
+		if len(repo.Hosts) > 0 {
+			mw.ctx.Info(I18n.Sprintf("Repository %s using hosts: %s", repo.Registry, FormatHosts(repo.Hosts)))
 		}
 	}
 

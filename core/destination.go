@@ -26,7 +26,7 @@ type ImageDestination struct {
 
 // NewImageDestination generates a ImageDestination by repository, the repository string must include "tag".
 // If username or password ids empty, access to repository will be anonymous.
-func NewImageDestination(pCtx context.Context, registry, repository, tag, username, password string, insecure bool, proxy string) (*ImageDestination, error) {
+func NewImageDestination(pCtx context.Context, registry, repository, tag, username, password string, insecure bool, proxy string, hosts map[string]string) (*ImageDestination, error) {
 	if CheckIfIncludeTag(repository) {
 		return nil, fmt.Errorf("repository string should not include tag")
 	}
@@ -61,6 +61,7 @@ func NewImageDestination(pCtx context.Context, registry, repository, tag, userna
 	if proxyURL != nil {
 		ctx = tlsclientconfig.WithProxy(ctx, proxyURL)
 	}
+	ctx = tlsclientconfig.WithHosts(ctx, hosts)
 	if username != "" && password != "" {
 		sysctx.DockerAuthConfig = &types.DockerAuthConfig{
 			Username: username,

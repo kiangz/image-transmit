@@ -35,6 +35,77 @@ func ProxyFromContext(ctx context.Context) *url.URL {
 	return proxy
 }
 
+type hostsContextKey struct{}
+
+// WithHosts attaches a hosts mapping to ctx. Registry clients created with this
+// context connect to the mapped address for the mapped hosts, the Host header
+// keeps the original name.
+func WithHosts(ctx context.Context, hosts map[string]string) context.Context {
+	if len(hosts) == 0 {
+		return ctx
+	}
+	return context.WithValue(ctx, hostsContextKey{}, hosts)
+}
+
+// HostsFromContext returns the hosts mapping attached by WithHosts, or nil.
+func HostsFromContext(ctx context.Context) map[string]string {
+	if ctx == nil {
+		return nil
+	}
+	hosts, _ := ctx.Value(hostsContextKey{}).(map[string]string)
+	return hosts
+}
+
+// NewHostsTransport wraps base so that requests to a mapped host connect to its
+// mapped address, like an entry in the hosts file does.
+func NewHostsTransport(base http.RoundTripper, hosts map[string]string) http.RoundTripper {
+	if len(hosts) == 0 {
+		return base
+	}
+	return &hostsTransport{base: base, hosts: hosts}
+}
+
+type hostsTransport struct {
+	base  http.RoundTripper
+	hosts map[string]string
+}
+
+func (t *hostsTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	addr, ok := mapHost(t.hosts, req.URL.Host)
+	if !ok {
+		return t.base.RoundTrip(req)
+	}
+	clone := req.Clone(req.Context())
+	clone.URL.Host = addr
+	if clone.Host == "" {
+		clone.Host = req.URL.Host
+	}
+	return t.base.RoundTrip(clone)
+}
+
+// mapHost looks addr(host or host:port) up in hosts, a mapping without port
+// keeps the port of the request.
+func mapHost(hosts map[string]string, addr string) (string, bool) {
+	if addr == "" {
+		return "", false
+	}
+	host, port := addr, ""
+	if h, p, err := net.SplitHostPort(addr); err == nil {
+		host, port = h, p
+	}
+	mapped, ok := hosts[strings.ToLower(addr)]
+	if !ok {
+		mapped, ok = hosts[strings.ToLower(host)]
+	}
+	if !ok {
+		return "", false
+	}
+	if _, _, err := net.SplitHostPort(mapped); err == nil || port == "" {
+		return mapped, true
+	}
+	return net.JoinHostPort(mapped, port), true
+}
+
 // SetupCertificates opens all .crt, .cert, and .key files in dir and appends / loads certs and key pairs as appropriate to tlsc
 func SetupCertificates(dir string, tlsc *tls.Config) error {
 	logrus.Debugf("Looking for TLS certificates and private keys in %s", dir)

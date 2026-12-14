@@ -1,11 +1,14 @@
 package core
 
 import (
+	"errors"
 	"io/ioutil"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 
+	log "github.com/cihub/seelog"
 	"gopkg.in/yaml.v2"
 )
 
@@ -48,12 +51,13 @@ func FindRepoIndex(repos []Repo, id string) int {
 }
 
 type Repo struct {
-	Name       string `yaml:"name,omitempty"`
-	User       string `yaml:"user"`
-	Registry   string `yaml:"registry"`
-	Password   string `yaml:"password"`
-	Repository string `yaml:"repository,omitempty"`
-	Proxy      string `yaml:"proxy,omitempty"`
+	Name       string            `yaml:"name,omitempty"`
+	User       string            `yaml:"user"`
+	Registry   string            `yaml:"registry"`
+	Password   string            `yaml:"password"`
+	Repository string            `yaml:"repository,omitempty"`
+	Proxy      string            `yaml:"proxy,omitempty"`
+	Hosts      map[string]string `yaml:"hosts,omitempty"`
 }
 
 type YamlCfg struct {
@@ -120,6 +124,91 @@ func lockImageFile(key string) func() {
 // "Http" endpoint or Skip TLS Verify
 func InsecureTarget(endpoint string) bool {
 	return !strings.HasPrefix(endpoint, "https") || CONF.SkipTlsVerify
+}
+
+// NormalizeHosts 校验仓库的 hosts 映射，键和值都是 主机 或 主机:端口，
+// 映射里省略端口时沿用请求原本的端口。
+func NormalizeHosts(raw map[string]string) (map[string]string, error) {
+	if len(raw) == 0 {
+		return nil, nil
+	}
+	hosts := make(map[string]string, len(raw))
+	for from, to := range raw {
+		key, err := normalizeHostAddr(from)
+		if err != nil {
+			return nil, errors.New(I18n.Sprintf("Invalid hosts entry %s: %v", from, err))
+		}
+		value, err := normalizeHostAddr(to)
+		if err != nil {
+			return nil, errors.New(I18n.Sprintf("Invalid hosts entry %s: %v", from, err))
+		}
+		hosts[key] = value
+	}
+	return hosts, nil
+}
+
+func normalizeHostAddr(addr string) (string, error) {
+	addr = strings.ToLower(strings.TrimSpace(addr))
+	if addr == "" {
+		return "", errors.New(I18n.Sprintf("empty host"))
+	}
+	if strings.Contains(addr, "://") || strings.ContainsAny(addr, "/ \t") {
+		return "", errors.New(I18n.Sprintf("only host or host:port is allowed"))
+	}
+	return addr, nil
+}
+
+// ParseHosts 解析 源=目标 形式的映射，条目之间用逗号、分号或空白分隔。
+func ParseHosts(text string) (map[string]string, error) {
+	hosts := map[string]string{}
+	for _, pair := range strings.FieldsFunc(text, func(r rune) bool {
+		return r == ',' || r == ';' || r == ' ' || r == '\t' || r == '\n' || r == '\r'
+	}) {
+		kv := strings.SplitN(pair, "=", 2)
+		if len(kv) != 2 {
+			return nil, errors.New(I18n.Sprintf("Invalid hosts entry %s: %v", pair, I18n.Sprintf("expect from=to")))
+		}
+		hosts[kv[0]] = kv[1]
+	}
+	return NormalizeHosts(hosts)
+}
+
+// FormatHosts 把 hosts 映射渲染成 源=目标 形式的文本，条目之间用逗号分隔。
+func FormatHosts(hosts map[string]string) string {
+	pairs := make([]string, 0, len(hosts))
+	for from, to := range hosts {
+		pairs = append(pairs, from+"="+to)
+	}
+	sort.Strings(pairs)
+	return strings.Join(pairs, ",")
+}
+
+// InitRepoHosts 校验各仓库可选的 hosts 映射。
+func InitRepoHosts() error {
+	for i := range CONF.SrcRepos {
+		if err := initRepoHosts(&CONF.SrcRepos[i]); err != nil {
+			return err
+		}
+	}
+	for i := range CONF.DstRepos {
+		if err := initRepoHosts(&CONF.DstRepos[i]); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func initRepoHosts(repo *Repo) error {
+	if len(repo.Hosts) == 0 {
+		return nil
+	}
+	hosts, err := NormalizeHosts(repo.Hosts)
+	if err != nil {
+		return errors.New(I18n.Sprintf("Invalid hosts for repository %s: %v", repo.Registry, err))
+	}
+	repo.Hosts = hosts
+	log.Info(I18n.Sprintf("Repository %s using hosts: %s", repo.Registry, FormatHosts(hosts)))
+	return nil
 }
 
 // we support two cases:

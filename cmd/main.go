@@ -77,6 +77,11 @@ func main() {
 		os.Exit(1)
 	}
 
+	if err := InitRepoHosts(); err != nil {
+		fmt.Println(err)
+		os.Exit(1)
+	}
+
 	if CONF.MaxConn == 0 {
 		CONF.MaxConn = runtime.NumCPU()
 	}
@@ -297,7 +302,7 @@ func transmit(ctx *TaskContext) error {
 	}
 	for _, rawURL := range imgList {
 		src, dst := GenRepoUrl(srcRepo.Registry, dstRepo.Registry, dstRepo.Repository, rawURL)
-		c.GenerateOnlineTask(src, srcRepo.User, srcRepo.Password, dst, dstRepo.User, dstRepo.Password, srcRepo.Proxy, dstRepo.Proxy)
+		c.GenerateOnlineTask(src, srcRepo.User, srcRepo.Password, dst, dstRepo.User, dstRepo.Password, srcRepo.Proxy, dstRepo.Proxy, srcRepo.Hosts, dstRepo.Hosts)
 	}
 	ctx.UpdateTotalTask(c.TaskLen())
 	startReport(ctx)
@@ -330,7 +335,7 @@ func watch(ctx *TaskContext) error {
 				srcURL, _ := NewRepoURL(src)
 				dstURL, _ := NewRepoURL(dst)
 
-				imageSourceSrc, err := NewImageSource(ctx.Context, srcURL.GetRegistry(), srcURL.GetRepoWithNamespace(), "", srcRepo.User, srcRepo.Password, InsecureTarget(src), srcRepo.Proxy)
+				imageSourceSrc, err := NewImageSource(ctx.Context, srcURL.GetRegistry(), srcURL.GetRepoWithNamespace(), "", srcRepo.User, srcRepo.Password, InsecureTarget(src), srcRepo.Proxy, srcRepo.Hosts)
 				if err != nil {
 					log.Error(err)
 					return err
@@ -350,14 +355,14 @@ func watch(ctx *TaskContext) error {
 						continue
 					}
 
-					newImgSrc, err := NewImageSource(ctx.Context, srcURL.GetRegistry(), srcURL.GetRepoWithNamespace(), tag, srcRepo.User, srcRepo.Password, InsecureTarget(src), srcRepo.Proxy)
+					newImgSrc, err := NewImageSource(ctx.Context, srcURL.GetRegistry(), srcURL.GetRepoWithNamespace(), tag, srcRepo.User, srcRepo.Password, InsecureTarget(src), srcRepo.Proxy, srcRepo.Hosts)
 					if err != nil {
 						c.PutAInvalidTask(newSrcUrl)
 						ctx.Error(I18n.Sprintf("Url %s format error: %v, skipped", newSrcUrl, err))
 						continue
 					}
 
-					newImgDst, err := NewImageDestination(ctx.Context, dstURL.GetRegistry(), dstURL.GetRepoWithNamespace(), tag, dstRepo.User, dstRepo.Password, InsecureTarget(dst), dstRepo.Proxy)
+					newImgDst, err := NewImageDestination(ctx.Context, dstURL.GetRegistry(), dstURL.GetRepoWithNamespace(), tag, dstRepo.User, dstRepo.Password, InsecureTarget(dst), dstRepo.Proxy, dstRepo.Hosts)
 					if err != nil {
 						c.PutAInvalidTask(newSrcUrl)
 						ctx.Error(I18n.Sprintf("Url %s format error: %v, skipped", newDstUrl, err))
@@ -431,7 +436,7 @@ func download(ctx *TaskContext) error {
 
 	for _, rawURL := range imgList {
 		src, _ := GenRepoUrl(srcRepo.Registry, "", "", rawURL)
-		c.GenerateOfflineDownTask(src, srcRepo.User, srcRepo.Password, srcRepo.Proxy, pathname)
+		c.GenerateOfflineDownTask(src, srcRepo.User, srcRepo.Password, srcRepo.Proxy, srcRepo.Hosts, pathname)
 	}
 	startReport(ctx)
 	ctx.UpdateTotalTask(c.TaskLen())
@@ -552,9 +557,9 @@ func upload(ctx *TaskContext) error {
 		}
 		if dstRepo.Name == "docker" || dstRepo.Name == "ctr" {
 			ctx.DockerTarget = dstRepo.Name
-			c.GenerateOfflineUploadTask(src, "", p.path, dstRepo.User, dstRepo.Password, dstRepo.Proxy, p.cm, p.sfs)
+			c.GenerateOfflineUploadTask(src, "", p.path, dstRepo.User, dstRepo.Password, dstRepo.Proxy, dstRepo.Hosts, p.cm, p.sfs)
 		} else {
-			c.GenerateOfflineUploadTask(src, dst, p.path, dstRepo.User, dstRepo.Password, dstRepo.Proxy, p.cm, p.sfs)
+			c.GenerateOfflineUploadTask(src, dst, p.path, dstRepo.User, dstRepo.Password, dstRepo.Proxy, dstRepo.Hosts, p.cm, p.sfs)
 		}
 	}
 	ctx.UpdateTotalTask(c.TaskLen())

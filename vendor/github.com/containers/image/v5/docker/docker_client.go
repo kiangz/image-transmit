@@ -734,7 +734,13 @@ func (c *dockerClient) detectPropertiesHelper(ctx context.Context) error {
 		tr.Proxy = nil
 	}
 	tr.TLSClientConfig = c.tlsClientConfig
-	c.client = &http.Client{Transport: tr}
+	// Per-repository hosts mapping from the caller's context; a mapped host is
+	// connected at its mapped address while the Host header keeps the original name.
+	var rt http.RoundTripper = tr
+	if hosts := tlsclientconfig.HostsFromContext(ctx); len(hosts) > 0 {
+		rt = tlsclientconfig.NewHostsTransport(tr, hosts)
+	}
+	c.client = &http.Client{Transport: rt}
 
 	ping := func(scheme string) error {
 		url := fmt.Sprintf(resolvedPingV2URL, scheme, c.registry)

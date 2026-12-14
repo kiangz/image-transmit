@@ -117,16 +117,16 @@ func (c *Client) Run() {
 	}
 }
 
-func (c *Client) GenerateOnlineTask(imgSrc string, userSrc string, pswdStr string, imgDst string, userDst string, pswdDst string, proxySrc string, proxyDst string) error {
+func (c *Client) GenerateOnlineTask(imgSrc string, userSrc string, pswdStr string, imgDst string, userDst string, pswdDst string, proxySrc string, proxyDst string, hostsSrc map[string]string, hostsDst map[string]string) error {
 	srcURL, _ := NewRepoURL(strings.TrimPrefix(strings.TrimPrefix(imgSrc, "https://"), "http://"))
-	imageSourceSrc, err := NewImageSource(c.ctx.Context, srcURL.GetRegistry(), srcURL.GetRepoWithNamespace(), srcURL.GetTag(), userSrc, pswdStr, InsecureTarget(imgSrc), proxySrc)
+	imageSourceSrc, err := NewImageSource(c.ctx.Context, srcURL.GetRegistry(), srcURL.GetRepoWithNamespace(), srcURL.GetTag(), userSrc, pswdStr, InsecureTarget(imgSrc), proxySrc, hostsSrc)
 	if err != nil {
 		c.PutAInvalidTask(imgSrc)
 		return c.ctx.Errorf(I18n.Sprintf("Url %s format error: %v, skipped", imgSrc, err))
 	}
 
 	dstURL, _ := NewRepoURL(strings.TrimPrefix(strings.TrimPrefix(imgDst, "https://"), "http://"))
-	imageSourceDst, err := NewImageDestination(c.ctx.Context, dstURL.GetRegistry(), dstURL.GetRepoWithNamespace(), dstURL.GetTag(), userDst, pswdDst, InsecureTarget(imgDst), proxyDst)
+	imageSourceDst, err := NewImageDestination(c.ctx.Context, dstURL.GetRegistry(), dstURL.GetRepoWithNamespace(), dstURL.GetTag(), userDst, pswdDst, InsecureTarget(imgDst), proxyDst, hostsDst)
 	if err != nil {
 		c.PutAInvalidTask(imgDst)
 		return c.ctx.Errorf(I18n.Sprintf("Url %s format error: %v, skipped", imgDst, err))
@@ -137,14 +137,14 @@ func (c *Client) GenerateOnlineTask(imgSrc string, userSrc string, pswdStr strin
 	return nil
 }
 
-func (c *Client) GenerateOfflineDownTask(url string, username string, password string, proxy string, pathname string) error {
+func (c *Client) GenerateOfflineDownTask(url string, username string, password string, proxy string, hosts map[string]string, pathname string) error {
 	srcURL, err := NewRepoURL(strings.TrimPrefix(strings.TrimPrefix(url, "https://"), "http://"))
 	if err != nil {
 		c.PutAInvalidTask(url)
 		return c.ctx.Errorf(I18n.Sprintf("Url %s format error: %v, skipped", url, err))
 	}
 	is, err := NewImageSource(c.ctx.Context, srcURL.GetRegistry(), srcURL.GetRepoWithNamespace(), srcURL.GetTag(),
-		username, password, InsecureTarget(url), proxy)
+		username, password, InsecureTarget(url), proxy, hosts)
 	if err != nil {
 		c.PutAInvalidTask(url)
 		return c.ctx.Errorf(I18n.Sprintf("Url %s format error: %v, skipped", url, err))
@@ -162,12 +162,12 @@ func (c *Client) GenerateOfflineDownTask(url string, username string, password s
 	return nil
 }
 
-func (c *Client) GenerateOfflineUploadTask(srcUrl string, url string, path string, username string, password string, proxy string, cm *CompressionMetadata, sfs *SquashfsTar) error {
+func (c *Client) GenerateOfflineUploadTask(srcUrl string, url string, path string, username string, password string, proxy string, hosts map[string]string, cm *CompressionMetadata, sfs *SquashfsTar) error {
 	var ids *ImageDestination
 	if url != "" {
 		dstURL, _ := NewRepoURL(strings.TrimPrefix(strings.TrimPrefix(url, "https://"), "http://"))
 		var err error
-		ids, err = NewImageDestination(c.ctx.Context, dstURL.GetRegistry(), dstURL.GetRepoWithNamespace(), dstURL.GetTag(), username, password, InsecureTarget(url), proxy)
+		ids, err = NewImageDestination(c.ctx.Context, dstURL.GetRegistry(), dstURL.GetRepoWithNamespace(), dstURL.GetTag(), username, password, InsecureTarget(url), proxy, hosts)
 		if err != nil {
 			c.PutAInvalidTask(url)
 			return c.ctx.Errorf(I18n.Sprintf("Url %s format error: %v, skipped", url, err))

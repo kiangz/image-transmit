@@ -10,6 +10,7 @@ import (
 	"io/ioutil"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync"
 
@@ -30,6 +31,9 @@ type CompressionMetadata struct {
 	// image): image url -> member digest -> manifest json. Empty for single
 	// arch images, old meta files without it are still readable.
 	SubManifests map[string]map[string]string `yaml:"submanifests,omitempty"`
+	// BlobDoing tracks blobs being downloaded by a task in singlefile mode, so
+	// the same blob is not written twice by concurrent images. Runtime only.
+	BlobDoing map[string]int `yaml:"-"`
 }
 
 func NewCompressionMetadata(compressor string) (*CompressionMetadata, error) {
@@ -37,12 +41,14 @@ func NewCompressionMetadata(compressor string) (*CompressionMetadata, error) {
 	manifests := make(map[string]string)
 	datafiles := make(map[string]int64)
 	subManifests := make(map[string]map[string]string)
+	blobDoing := make(map[string]int)
 	return &CompressionMetadata{
 		Blobs:        blobs,
 		Manifests:    manifests,
 		Datafiles:    datafiles,
 		Compressor:   compressor,
 		SubManifests: subManifests,
+		BlobDoing:    blobDoing,
 	}, nil
 }
 
@@ -67,6 +73,33 @@ func (c *CompressionMetadata) BlobDone(sha256 string, ref string) {
 		v = make([]string, 0)
 	}
 	c.Blobs[sha256] = append(v, ref)
+}
+
+// BlobStart marks a blob as being downloaded by task tid. It returns true when
+// another task already started the same blob.
+func (c *CompressionMetadata) BlobStart(sha256 string, tid int) bool {
+	c.m.Lock()
+	defer c.m.Unlock()
+	if c.BlobDoing == nil {
+		c.BlobDoing = make(map[string]int)
+	}
+	if _, ok := c.BlobDoing[sha256]; ok {
+		return true
+	}
+	c.BlobDoing[sha256] = tid
+	return false
+}
+
+// ClearDoing releases the in-progress marks of a task, used when the task
+// fails and is going to be retried.
+func (c *CompressionMetadata) ClearDoing(tid int) {
+	c.m.Lock()
+	defer c.m.Unlock()
+	for k, v := range c.BlobDoing {
+		if v == tid {
+			delete(c.BlobDoing, k)
+		}
+	}
 }
 
 func (c *CompressionMetadata) AddImage(name string, manifest string) {
@@ -392,5 +425,124 @@ func GetBlobSuffix(b types.BlobInfo) string {
 		return ".json"
 	} else {
 		return ".raw"
+	}
+}
+
+// SingleFileWriter packs the blobs of all images into one data file. Task
+// goroutines stage their blobs into cache/temp files first, then AddFile
+// appends them one by one under a lock, so concurrent tasks never interleave
+// tar entries.
+type SingleFileWriter struct {
+	m        sync.Mutex
+	tarFile  *ImageCompressedTarWriter
+	docker   *DockerSaver
+	filename string
+	err      error
+}
+
+func NewSingleFileWriter(ctx *TaskContext, filename string, compression string) (*SingleFileWriter, error) {
+	w := &SingleFileWriter{filename: filename}
+	if CONF.DockerFile {
+		w.docker = NewDockerSaver(ctx, filename)
+		return w, nil
+	}
+	t, err := NewImageCompressedTarWriter(filename, compression)
+	if err != nil {
+		return nil, err
+	}
+	w.tarFile = t
+	return w, nil
+}
+
+// AddFile appends one staged blob file to the shared data file.
+func (s *SingleFileWriter) AddFile(filename string) error {
+	s.m.Lock()
+	defer s.m.Unlock()
+	if s.err != nil {
+		return s.err
+	}
+	file, err := os.Open(filename)
+	if err != nil {
+		s.err = err
+		return err
+	}
+	defer file.Close()
+	stat, err := file.Stat()
+	if err != nil {
+		s.err = err
+		return err
+	}
+	name := filepath.Base(filename)
+	if s.docker != nil {
+		err = s.docker.AppendFileStream(dockerEntryName(name), stat.Size(), file)
+	} else {
+		err = s.tarFile.AppendFileStream(name, stat.Size(), file)
+	}
+	if err != nil {
+		s.err = err
+	}
+	return err
+}
+
+// Close finishes the shared data file. In docker format every image manifest
+// recorded in the metadata is written into manifest.json.
+func (s *SingleFileWriter) Close(cm *CompressionMetadata) error {
+	s.m.Lock()
+	defer s.m.Unlock()
+	if s.err != nil {
+		return s.err
+	}
+	if s.docker != nil {
+		for k, v := range cm.Manifests {
+			// expand a manifest list into its platform manifests, docker save
+			// needs one manifest.json entry per platform
+			members, err := manifestListMembers([]byte(v), func(d string) []byte {
+				if subs := cm.SubManifests[k]; subs != nil {
+					return []byte(subs[d])
+				}
+				return nil
+			})
+			if err != nil {
+				return err
+			}
+			for _, mb := range members {
+				m := Manifest{}
+				json.Unmarshal(mb, &m)
+				s.docker.AppendMeta(&m, k)
+			}
+		}
+		s.docker.Close()
+		return nil
+	}
+	return s.tarFile.Close()
+}
+
+// Discard drops an incomplete shared package.
+func (s *SingleFileWriter) Discard() {
+	s.m.Lock()
+	defer s.m.Unlock()
+	if s.docker != nil {
+		s.docker.tarWriter.Close()
+		s.docker.cmdWriter.Close()
+	} else if s.tarFile != nil {
+		s.tarFile.Cleanup()
+	}
+	if s.filename != "" {
+		os.Remove(s.filename)
+	}
+}
+
+// dockerEntryName maps a staged blob file(digest+suffix) to the entry name
+// used by the docker save format.
+func dockerEntryName(filename string) string {
+	switch {
+	case strings.HasSuffix(filename, ".json"):
+		return filename
+	case strings.HasSuffix(filename, ".tar.gz"):
+		return strings.TrimSuffix(filename, ".tar.gz") + "/layer.tar.gz"
+	case strings.HasSuffix(filename, ".tar"):
+		return strings.TrimSuffix(filename, ".tar") + "/layer.tar"
+	default:
+		return strings.TrimSuffix(filename, ".raw") + "/layer.raw"
 	}
 }

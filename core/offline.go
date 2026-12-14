@@ -71,10 +71,12 @@ func (t *OfflineDownTask) BaseName() string {
 	return sanitizeFilename(name)
 }
 
-// Run downloads one image and packs it into its own data file named after the
-// image name and tag, with a matching meta file beside it. Duplicate names
-// overwrite the previous file. On failure the incomplete data file of this
-// image is discarded, other images are not affected.
+// Run downloads one image. When singlefile is on, all images are packed into
+// the shared data file created by the entry program; otherwise each image is
+// packed into its own data file named after the image name and tag, with a
+// matching meta file beside it. Duplicate names overwrite the previous file.
+// On failure the incomplete package of this image is discarded, other images
+// are not affected.
 func (t *OfflineDownTask) Run(tid int) error {
 	srcUrl := fmt.Sprintf("%s/%s:%s", t.is.GetRegistry(), t.is.GetRepository(), t.is.GetTag())
 	manifestByte, manifestType, err := t.is.GetManifest()
@@ -88,17 +90,28 @@ func (t *OfflineDownTask) Run(tid int) error {
 		return errors.New(I18n.Sprintf("Get blob info from %s error: %v", srcUrl, err))
 	}
 
-	baseName := t.BaseName()
-	defer lockImageFile(filepath.Join(t.pathname, baseName))()
+	// singlefile mode: every image shares the data file and meta of the run
+	single := t.ctx.SingleWriter != nil || t.ctx.SquashfsTar != nil
 
-	compressor := "tar"
-	if t.format == "squashfs" {
-		compressor = "squashfs"
+	var baseName string
+	var datafilePath string
+	var cm *CompressionMetadata
+	if single {
+		cm = t.ctx.CompMeta
+		defer cm.ClearDoing(tid)
+	} else {
+		compressor := "tar"
+		if t.format == "squashfs" {
+			compressor = "squashfs"
+		}
+		cm, err = NewCompressionMetadata(compressor)
+		if err != nil {
+			return err
+		}
+		baseName = t.BaseName()
+		defer lockImageFile(filepath.Join(t.pathname, baseName))()
 	}
-	cm, err := NewCompressionMetadata(compressor)
-	if err != nil {
-		return err
-	}
+
 	cm.AddImage(t.url, string(manifestByte))
 	// keep the member manifests of a manifest list(multi-arch image), they are
 	// needed to rebuild the image on upload
@@ -106,50 +119,104 @@ func (t *OfflineDownTask) Run(tid int) error {
 		cm.AddSubManifest(t.url, d, string(sub))
 	}
 
-	datafileName := baseName + ".tar"
-	if t.format == "squashfs" {
-		datafileName = baseName + ".squashfs"
-	}
-	datafilePath := filepath.Join(t.pathname, datafileName)
-	t.ctx.Info(I18n.Sprintf("Create data file: %s", datafileName))
-
 	var tarWriter *ImageCompressedTarWriter
 	var dockerWriter *DockerSaver
 	var squashfsWriter *SquashfsTar
-	if t.format == "squashfs" {
-		if _, err := t.ctx.Temp.SavePath(baseName); err != nil {
-			return err
+	complete := false
+	if !single {
+		datafileName := baseName + ".tar"
+		if t.format == "squashfs" {
+			datafileName = baseName + ".squashfs"
 		}
-		squashfsWriter, err = NewSquashfsTar(TEMP_DIR, baseName, "")
-		if err != nil {
-			return err
+		datafilePath = filepath.Join(t.pathname, datafileName)
+		t.ctx.Info(I18n.Sprintf("Create data file: %s", datafileName))
+
+		if t.format == "squashfs" {
+			if _, err := t.ctx.Temp.SavePath(baseName); err != nil {
+				return err
+			}
+			squashfsWriter, err = NewSquashfsTar(TEMP_DIR, baseName, "")
+			if err != nil {
+				return err
+			}
+		} else if t.format == "docker" {
+			dockerWriter = NewDockerSaver(t.ctx, datafilePath)
+		} else {
+			tarWriter, err = NewImageCompressedTarWriter(datafilePath, "tar")
+			if err != nil {
+				return err
+			}
 		}
-	} else if t.format == "docker" {
-		dockerWriter = NewDockerSaver(t.ctx, datafilePath)
-	} else {
-		tarWriter, err = NewImageCompressedTarWriter(datafilePath, "tar")
-		if err != nil {
-			return err
-		}
+
+		defer func() {
+			if complete {
+				return
+			}
+			if tarWriter != nil {
+				tarWriter.Close()
+			}
+			if dockerWriter != nil {
+				dockerWriter.tarWriter.Close()
+				dockerWriter.cmdWriter.Close()
+			}
+			os.Remove(datafilePath)
+			t.ctx.Error(I18n.Sprintf("Download incomplete, discarded package: %s", baseName))
+		}()
 	}
 
-	complete := false
-	defer func() {
-		if complete {
-			return
-		}
-		if tarWriter != nil {
-			tarWriter.Close()
-		}
-		if dockerWriter != nil {
-			dockerWriter.tarWriter.Close()
-			dockerWriter.cmdWriter.Close()
-		}
-		os.Remove(datafilePath)
-		t.ctx.Error(I18n.Sprintf("Download incomplete, discarded package: %s", baseName))
-	}()
-
 	appendBlob := func(entryName, blobName string, size int64, blob io.ReadCloser) (int64, error) {
+		if single {
+			if t.ctx.SquashfsTar != nil {
+				if t.ctx.Cache != nil {
+					matched, filename := t.ctx.Cache.Match(blobName, size)
+					if !matched {
+						r, w, _ := t.ctx.Cache.SaveStream(blobName, blob)
+						err := t.ctx.AppendSquashfs(blobName, size, r)
+						w.Close()
+						if err != nil {
+							return 0, errors.New(I18n.Sprintf("Save Stream file to cache failed: %v", err))
+						}
+						return size, nil
+					}
+					blob.Close()
+					r, err := t.ctx.Cache.Reuse(blobName)
+					t.ctx.Debug(I18n.Sprintf("Reuse cache: %s", filename))
+					if err != nil {
+						return 0, errors.New(I18n.Sprintf("Read file from cache failed: %v", err))
+					}
+					return 0, t.ctx.AppendSquashfs(blobName, size, r)
+				}
+				return size, t.ctx.AppendSquashfs(blobName, size, blob)
+			}
+
+			// shared tar/docker package: stage the blob into cache or temp first,
+			// the writer serializes the appends into the one data file
+			if t.ctx.Cache != nil {
+				matched, filename := t.ctx.Cache.Match(blobName, size)
+				if !matched {
+					saved, err := t.ctx.Cache.SaveFile(blobName, blob, size)
+					if err != nil {
+						return 0, errors.New(I18n.Sprintf("Save Stream file to cache failed: %v", err))
+					}
+					if err := t.ctx.SingleWriter.AddFile(saved); err != nil {
+						return 0, err
+					}
+					return size, nil
+				}
+				blob.Close()
+				t.ctx.Debug(I18n.Sprintf("Reuse cache: %s", filename))
+				return 0, t.ctx.SingleWriter.AddFile(filename)
+			}
+			filename, err := t.ctx.Temp.SaveFile(blobName, blob, size)
+			if err != nil {
+				return 0, errors.New(I18n.Sprintf("Save Stream file to temp failed: %v", err))
+			}
+			if err := t.ctx.SingleWriter.AddFile(filename); err != nil {
+				return 0, err
+			}
+			return size, nil
+		}
+
 		write := func(r io.ReadCloser) error {
 			if tarWriter != nil {
 				return tarWriter.AppendFileStream(entryName, size, r)
@@ -189,7 +256,7 @@ func (t *OfflineDownTask) Run(tid int) error {
 	defer t.ctx.ImageProgressEnd(imgTotal, imgTotal)
 
 	var dockerMetas []Manifest
-	if t.format == "docker" {
+	if !single && t.format == "docker" {
 		// one docker-save manifest.json entry per platform manifest
 		members, err := manifestListMembers(manifestByte, t.is.CachedManifest)
 		if err != nil {
@@ -215,7 +282,15 @@ func (t *OfflineDownTask) Run(tid int) error {
 			t.ctx.ImageProgressAdd(b.Size)
 			continue
 		}
-		if t.ctx.CompMeta.BlobExists(hex) {
+		if single {
+			if cm.BlobExists(hex) || cm.BlobStart(hex, tid) {
+				// already written into the shared package, or being written by
+				// another image task
+				t.ctx.Debug(I18n.Sprintf("Skip blob: %s", ShortenString(b.Digest.String(), 19)))
+				t.ctx.ImageProgressAdd(b.Size)
+				continue
+			}
+		} else if t.ctx.CompMeta.BlobExists(hex) {
 			// blob covered by a history meta referenced with -inc, keep it out
 			// of this package and inherit the reference into our own meta
 			t.ctx.Debug(I18n.Sprintf("Skip blob: %s", ShortenString(b.Digest.String(), 19)))
@@ -255,40 +330,42 @@ func (t *OfflineDownTask) Run(tid int) error {
 		t.ctx.ImageProgressAdd(b.Size)
 	}
 
-	if t.format == "squashfs" {
-		t.ctx.Info(I18n.Sprintf("Mksquashfs Compress Start"))
-		err := MakeSquashfs(t.ctx.GetLogger(), filepath.Join(TEMP_DIR, baseName), datafilePath)
-		t.ctx.Info(I18n.Sprintf("Mksquashfs Compress End"))
-		if err != nil {
-			t.ctx.Error(I18n.Sprintf("Mksquashfs compress failed with %v", err))
+	if !single {
+		if t.format == "squashfs" {
+			t.ctx.Info(I18n.Sprintf("Mksquashfs Compress Start"))
+			err := MakeSquashfs(t.ctx.GetLogger(), filepath.Join(TEMP_DIR, baseName), datafilePath)
+			t.ctx.Info(I18n.Sprintf("Mksquashfs Compress End"))
+			if err != nil {
+				t.ctx.Error(I18n.Sprintf("Mksquashfs compress failed with %v", err))
+				return err
+			}
+		} else if t.format == "docker" {
+			for i := range dockerMetas {
+				dockerWriter.AppendMeta(&dockerMetas[i], t.url)
+			}
+			dockerWriter.Close()
+		} else if err := tarWriter.Close(); err != nil {
 			return err
 		}
-	} else if t.format == "docker" {
-		for i := range dockerMetas {
-			dockerWriter.AppendMeta(&dockerMetas[i], t.url)
+
+		i, err := os.Stat(datafilePath)
+		if err != nil {
+			return t.ctx.Errorf(I18n.Sprintf("Stat data file failed: %v", err))
 		}
-		dockerWriter.Close()
-	} else if err := tarWriter.Close(); err != nil {
-		return err
-	}
+		cm.AddDatafile(filepath.Base(datafilePath), i.Size())
 
-	i, err := os.Stat(datafilePath)
-	if err != nil {
-		return t.ctx.Errorf(I18n.Sprintf("Stat data file failed: %v", err))
-	}
-	cm.AddDatafile(datafileName, i.Size())
+		b, err := yaml.Marshal(cm)
+		if err != nil {
+			return t.ctx.Errorf(I18n.Sprintf("Save meta yaml file failed: %v", err))
+		}
+		metaFile := filepath.Join(t.pathname, baseName+"_meta.yaml")
+		if err := ioutil.WriteFile(metaFile, b, os.ModePerm); err != nil {
+			return t.ctx.Errorf(I18n.Sprintf("Save meta yaml file failed:%s", err))
+		}
+		t.ctx.Info(I18n.Sprintf("Create meta file: %s", metaFile))
 
-	b, err := yaml.Marshal(cm)
-	if err != nil {
-		return t.ctx.Errorf(I18n.Sprintf("Save meta yaml file failed: %v", err))
+		complete = true
 	}
-	metaFile := filepath.Join(t.pathname, baseName+"_meta.yaml")
-	if err := ioutil.WriteFile(metaFile, b, os.ModePerm); err != nil {
-		return t.ctx.Errorf(I18n.Sprintf("Save meta yaml file failed:%s", err))
-	}
-	t.ctx.Info(I18n.Sprintf("Create meta file: %s", metaFile))
-
-	complete = true
 	return nil
 }
 

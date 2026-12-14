@@ -1,12 +1,14 @@
-rem rsrc.exe -manifest main.manifest -o main.syso -ico main.ico
+@echo off
+pushd "%~dp0"
+if not exist "..\dist" mkdir "..\dist"
+rem main.syso is amd64 only, hide it during the 386 build
+if exist main.syso ren main.syso main.amd64.bak
+if exist rsrc.exe rsrc.exe -manifest main.manifest -ico main.ico -arch 386 -o main.syso
 SET GOOS=windows
 SET GOARCH=386
-REM SET GOROOT=C:\gox86
-REM C:\gox86\bin\go build -ldflags "-s -w -H windowsgui" -o image-transmit-x86.exe
-go build -ldflags "-s -w -H windowsgui" -o image-transmit-windows-x86.exe
-rem go build -ldflags "-s -w" -o image-transmit.exe
-rem go build
-rem ..\upx image-transmit.exe
+go build -mod=vendor -ldflags "-s -w -H windowsgui" -o "..\dist\image-transmit-windows-x86.exe"
 SET GOOS=
 SET GOARCH=
-SET GOROOT=
+if exist main.syso del main.syso
+if exist main.amd64.bak ren main.amd64.bak main.syso
+popd

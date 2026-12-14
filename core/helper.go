@@ -3,6 +3,7 @@ package core
 import (
 	"errors"
 	"io/ioutil"
+	"os"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -98,6 +99,28 @@ func OutPrefixSplit() (dir string, prefix string) {
 		return p[:idx], p[idx+1:]
 	}
 	return "", p
+}
+
+// WriteMetaFile stats the data files recorded in the context metadata and
+// writes the paired meta yaml file next to them, used by singlefile mode.
+func WriteMetaFile(ctx *TaskContext, pathname string, filename string) error {
+	for k := range ctx.CompMeta.Datafiles {
+		i, err := os.Stat(filepath.Join(pathname, k))
+		if err != nil {
+			return ctx.Errorf(I18n.Sprintf("Stat data file failed: %v", err))
+		}
+		ctx.CompMeta.AddDatafile(k, i.Size())
+	}
+	b, err := yaml.Marshal(ctx.CompMeta)
+	if err != nil {
+		return ctx.Errorf(I18n.Sprintf("Save meta yaml file failed: %v", err))
+	}
+	metaFile := filepath.Join(pathname, filename+"_meta.yaml")
+	if err := ioutil.WriteFile(metaFile, b, os.ModePerm); err != nil {
+		return ctx.Errorf(I18n.Sprintf("Save meta yaml file failed: %v", err))
+	}
+	ctx.Info(I18n.Sprintf("Create meta file: %s", metaFile))
+	return nil
 }
 
 // sanitizeFilename replaces characters that are invalid in file names.

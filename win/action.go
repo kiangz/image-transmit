@@ -312,7 +312,7 @@ func (mw *MyMainWindow) Download() {
 		return
 	}
 
-	prefixPathname, _ := OutPrefixSplit()
+	prefixPathname, prefixFilename := OutPrefixSplit()
 	pathname := filepath.Join(HOME, time.Now().Format("20060102"), prefixPathname)
 	_, err = os.Stat(pathname)
 	if os.IsNotExist(err) {
@@ -353,6 +353,37 @@ func (mw *MyMainWindow) Download() {
 		}
 	}
 
+	var workName string
+	if mw.increment {
+		workName = time.Now().Format("img_incr_200601021504")
+	} else {
+		workName = time.Now().Format("img_full_200601021504")
+	}
+	if len(prefixFilename) > 0 {
+		workName = prefixFilename + "_" + workName
+	}
+
+	if CONF.SingleFile {
+		if SQUASHFS {
+			mw.ctx.CompMeta.Compressor = "squashfs"
+			if _, err := mw.ctx.Temp.SavePath(workName); err != nil {
+				mw.ctx.Error(fmt.Sprint(err))
+				return
+			}
+			if err := mw.ctx.CreateSquashfsTar(TEMP_DIR, workName); err != nil {
+				mw.ctx.Error(fmt.Sprint(err))
+				return
+			}
+		} else {
+			mw.ctx.CompMeta.Compressor = "tar"
+			if err := mw.ctx.CreateSingleWriter(pathname, workName, "tar"); err != nil {
+				mw.ctx.Error(fmt.Sprint(err))
+				walk.MsgBox(mw.mainWindow, I18n.Sprintf("ERROR"), fmt.Sprint(err), walk.MsgBoxIconStop)
+				return
+			}
+		}
+	}
+
 	go func() {
 		mw.btnDownload.SetEnabled(false)
 		defer mw.btnDownload.SetEnabled(true)
@@ -366,7 +397,34 @@ func (mw *MyMainWindow) Download() {
 		}
 		mw.ctx.UpdateTotalTask(c.TaskLen())
 		c.Run()
-		if c.FailedTaskLen() > 0 || mw.ctx.Cancel() {
+		incomplete := c.FailedTaskLen() > 0 || mw.ctx.Cancel()
+		if mw.ctx.SingleWriter != nil {
+			if incomplete {
+				mw.ctx.SingleWriter.Discard()
+				mw.ctx.Errorf(I18n.Sprintf("Download incomplete, discarded package: %s", workName))
+			} else if err := mw.ctx.SingleWriter.Close(mw.ctx.CompMeta); err != nil {
+				mw.ctx.SingleWriter.Discard()
+				mw.ctx.Error(fmt.Sprint(err))
+			} else if err := WriteMetaFile(mw.ctx, pathname, workName); err != nil {
+				mw.ctx.Error(fmt.Sprint(err))
+			}
+		} else if mw.ctx.SquashfsTar != nil {
+			if incomplete {
+				mw.ctx.Errorf(I18n.Sprintf("Download incomplete, discarded package: %s", workName))
+			} else {
+				mw.ctx.Info(I18n.Sprintf("Mksquashfs Compress Start"))
+				err := MakeSquashfs(mw.ctx.GetLogger(), filepath.Join(TEMP_DIR, workName), filepath.Join(pathname, workName+".squashfs"))
+				mw.ctx.Info(I18n.Sprintf("Mksquashfs Compress End"))
+				if err != nil {
+					mw.ctx.Error(I18n.Sprintf("Mksquashfs compress failed with %v", err))
+				} else {
+					mw.ctx.CompMeta.AddDatafile(workName+".squashfs", 0)
+					if err := WriteMetaFile(mw.ctx, pathname, workName); err != nil {
+						mw.ctx.Error(fmt.Sprint(err))
+					}
+				}
+			}
+		} else if incomplete {
 			mw.ctx.Errorf(I18n.Sprintf("Download incomplete, %v images failed and their packages were discarded", c.FailedTaskLen()))
 		}
 		mw.EndAction()

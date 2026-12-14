@@ -1,7 +1,11 @@
+@echo off
+pushd "%~dp0"
+if not exist "..\dist" mkdir "..\dist"
 SET CGO_ENABLED=0
 SET GOOS=linux
 SET GOARCH=amd64
-go build -ldflags "-s -w" -o image-transmit
-rem ..\upx image-transmit
+go build -mod=vendor -ldflags "-s -w" -o "..\dist\image-transmit"
 SET GOOS=
 SET GOARCH=
+SET CGO_ENABLED=
+popd

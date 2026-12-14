@@ -3,6 +3,9 @@ package core
 import (
 	"context"
 	"fmt"
+	"io"
+	"path/filepath"
+	"sync"
 	"time"
 )
 
@@ -27,6 +30,9 @@ type TaskContext struct {
 	Temp         *LocalTemp
 	History      *History
 	CompMeta     *CompressionMetadata
+	SingleWriter *SingleFileWriter
+	SquashfsTar  *SquashfsTar
+	squashfsLock sync.Mutex
 	Context      context.Context
 	CancelFunc   context.CancelFunc
 	Notify       Notify
@@ -181,6 +187,8 @@ func (t *TaskContext) Reset() {
 	t.imgTotal = 0
 	t.imgDone = 0
 	t.CompMeta = nil
+	t.SingleWriter = nil
+	t.SquashfsTar = nil
 	t.Context, t.CancelFunc = context.WithCancel(context.Background())
 }
 
@@ -188,6 +196,40 @@ func (t *TaskContext) CreateCompressionMetadata(compressor string) error {
 	var err error
 	t.CompMeta, err = NewCompressionMetadata(compressor)
 	return err
+}
+
+// CreateSingleWriter creates the shared data file used when singlefile is on.
+func (t *TaskContext) CreateSingleWriter(pathname string, filename string, compression string) error {
+	if CONF.DockerFile {
+		filename = filename + "_docker"
+	}
+	tarName := filename + ".tar"
+	t.Info(I18n.Sprintf("Create data file: %s", tarName))
+	t.CompMeta.AddDatafile(tarName, 0)
+	w, err := NewSingleFileWriter(t, filepath.Join(pathname, tarName), compression)
+	if err != nil {
+		return err
+	}
+	t.SingleWriter = w
+	return nil
+}
+
+// CreateSquashfsTar creates the shared squashfs staging directory used when
+// singlefile is on.
+func (t *TaskContext) CreateSquashfsTar(tempPath string, workPath string) error {
+	w, err := NewSquashfsTar(tempPath, workPath, "")
+	if err != nil {
+		return err
+	}
+	t.SquashfsTar = w
+	return nil
+}
+
+// AppendSquashfs serializes writes into the shared squashfs staging directory.
+func (t *TaskContext) AppendSquashfs(blobName string, size int64, reader io.ReadCloser) error {
+	t.squashfsLock.Lock()
+	defer t.squashfsLock.Unlock()
+	return t.SquashfsTar.AppendFileStream(blobName, size, reader)
 }
 
 func (t *TaskContext) UpdateFailedTask(n int) {

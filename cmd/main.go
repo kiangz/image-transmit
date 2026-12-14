@@ -71,6 +71,7 @@ func main() {
 		fmt.Print(I18n.Sprintf("Parse cfg.yaml file failed: %v, for instruction visit github.com/wct-devops/image-transmit", err))
 		os.Exit(1)
 	}
+	CONF.NormalizeRepos()
 
 	if err := InitRepoProxies(); err != nil {
 		fmt.Println(err)
@@ -145,32 +146,22 @@ func main() {
 	}
 	flag.Parse()
 
+	CONF.Repos = append(CONF.Repos, Repo{
+		Name: "docker",
+	}, Repo{
+		Name: "ctr",
+	})
+
 	if len(*flConfSrc) > 0 {
-		for _, v := range CONF.SrcRepos {
-			if v.Name == *flConfSrc {
-				srcRepo = &v
-				break
-			}
-		}
+		srcRepo = FindRepo(CONF.Repos, *flConfSrc)
 		if srcRepo == nil {
 			fmt.Print(I18n.Sprintf("Could not find repo: %s", *flConfSrc))
 			return
 		}
 	}
 
-	CONF.DstRepos = append(CONF.DstRepos, Repo{
-		Name: "docker",
-	}, Repo{
-		Name: "ctr",
-	})
-
 	if len(*flConfDst) > 0 {
-		for _, v := range CONF.DstRepos {
-			if v.Name == *flConfDst {
-				dstRepo = &v
-				break
-			}
-		}
+		dstRepo = FindRepo(CONF.Repos, *flConfDst)
 		if dstRepo == nil {
 			fmt.Print(I18n.Sprintf("Could not find repo: %s", *flConfDst))
 			return

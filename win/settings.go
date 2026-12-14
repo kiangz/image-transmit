@@ -13,10 +13,8 @@ import (
 
 type settingsDialog struct {
 	dlg           *walk.Dialog
-	srcList       *walk.ListBox
-	dstList       *walk.ListBox
-	srcRepos      []Repo
-	dstRepos      []Repo
+	repoList      *walk.ListBox
+	repos         []Repo
 	leMaxConn     *walk.LineEdit
 	leRetries     *walk.LineEdit
 	leInterval    *walk.LineEdit
@@ -33,8 +31,7 @@ type settingsDialog struct {
 
 func (mw *MyMainWindow) Settings() {
 	sd := &settingsDialog{
-		srcRepos:    append([]Repo{}, CONF.SrcRepos...),
-		dstRepos:    append([]Repo{}, CONF.DstRepos...),
+		repos:       append([]Repo{}, CONF.Repos...),
 		lmIncrement: NewIncrementListModel(),
 	}
 
@@ -59,40 +56,24 @@ func (mw *MyMainWindow) Settings() {
 		cachePath = "cache"
 	}
 
-	repoButtons := func(target bool) Widget {
-		return Composite{
-			Layout: HBox{MarginsZero: true},
-			Children: []Widget{
-				PushButton{Text: I18n.Sprintf("Add"), OnClicked: func() { sd.addRepo(target) }},
-				PushButton{Text: I18n.Sprintf("Edit"), OnClicked: func() { sd.editRepo(target) }},
-				PushButton{Text: I18n.Sprintf("Delete"), OnClicked: func() { sd.deleteRepo(target) }},
-			},
-		}
-	}
-
 	err := Dialog{
 		AssignTo: &sd.dlg,
 		Title:    I18n.Sprintf("Settings"),
-		MinSize:  Size{Width: 660, Height: 480},
+		MinSize:  Size{Width: 660, Height: 460},
 		Layout:   VBox{},
 		Children: []Widget{
-			Composite{
-				Layout: HBox{MarginsZero: true},
+			GroupBox{
+				Title:  I18n.Sprintf("Repositories"),
+				Layout: VBox{},
 				Children: []Widget{
-					GroupBox{
-						Title:  I18n.Sprintf("Source Repositories"),
-						Layout: VBox{},
+					ListBox{AssignTo: &sd.repoList, MinSize: Size{Width: 600, Height: 150}},
+					Composite{
+						Layout: HBox{MarginsZero: true},
 						Children: []Widget{
-							ListBox{AssignTo: &sd.srcList, MinSize: Size{Width: 270, Height: 150}},
-							repoButtons(false),
-						},
-					},
-					GroupBox{
-						Title:  I18n.Sprintf("Target Repositories"),
-						Layout: VBox{},
-						Children: []Widget{
-							ListBox{AssignTo: &sd.dstList, MinSize: Size{Width: 270, Height: 150}},
-							repoButtons(true),
+							PushButton{Text: I18n.Sprintf("Add"), OnClicked: sd.addRepo},
+							PushButton{Text: I18n.Sprintf("Edit"), OnClicked: sd.editRepo},
+							PushButton{Text: I18n.Sprintf("Delete"), OnClicked: sd.deleteRepo},
+							HSpacer{},
 						},
 					},
 				},
@@ -194,83 +175,58 @@ func (sd *settingsDialog) cacheEnabledChanged() {
 }
 
 func (sd *settingsDialog) refreshLists() {
-	srcIdx := sd.srcList.CurrentIndex()
-	dstIdx := sd.dstList.CurrentIndex()
-	sd.srcList.SetModel(NewRepoListModel(sd.srcRepos))
-	sd.dstList.SetModel(NewRepoListModel(sd.dstRepos))
-	if srcIdx >= len(sd.srcRepos) {
-		srcIdx = len(sd.srcRepos) - 1
+	idx := sd.repoList.CurrentIndex()
+	sd.repoList.SetModel(NewRepoListModel(sd.repos))
+	if len(sd.repos) == 0 {
+		sd.repoList.SetCurrentIndex(-1)
+		return
 	}
-	if dstIdx >= len(sd.dstRepos) {
-		dstIdx = len(sd.dstRepos) - 1
+	if idx >= len(sd.repos) {
+		idx = len(sd.repos) - 1
 	}
-	sd.srcList.SetCurrentIndex(srcIdx)
-	sd.dstList.SetCurrentIndex(dstIdx)
+	sd.repoList.SetCurrentIndex(idx)
 }
 
-func (sd *settingsDialog) addRepo(target bool) {
+func (sd *settingsDialog) addRepo() {
 	repo := Repo{}
-	if !sd.editRepoDialog(&repo, target, I18n.Sprintf("Add Repository")) {
+	if !sd.editRepoDialog(&repo, I18n.Sprintf("Add Repository")) {
 		return
 	}
-	if target {
-		sd.dstRepos = append(sd.dstRepos, repo)
-	} else {
-		sd.srcRepos = append(sd.srcRepos, repo)
-	}
+	sd.repos = append(sd.repos, repo)
 	sd.refreshLists()
-	if target {
-		sd.dstList.SetCurrentIndex(len(sd.dstRepos) - 1)
-	} else {
-		sd.srcList.SetCurrentIndex(len(sd.srcRepos) - 1)
-	}
+	sd.repoList.SetCurrentIndex(len(sd.repos) - 1)
 }
 
-func (sd *settingsDialog) editRepo(target bool) {
-	list, repos := sd.srcList, sd.srcRepos
-	if target {
-		list, repos = sd.dstList, sd.dstRepos
-	}
-	i := list.CurrentIndex()
-	if i < 0 || i >= len(repos) {
+func (sd *settingsDialog) editRepo() {
+	i := sd.repoList.CurrentIndex()
+	if i < 0 || i >= len(sd.repos) {
 		walk.MsgBox(sd.dlg, I18n.Sprintf("Settings"), I18n.Sprintf("Please select a repository first"), walk.MsgBoxIconStop)
 		return
 	}
-	repo := repos[i]
-	if !sd.editRepoDialog(&repo, target, I18n.Sprintf("Edit Repository")) {
+	repo := sd.repos[i]
+	if !sd.editRepoDialog(&repo, I18n.Sprintf("Edit Repository")) {
 		return
 	}
-	repos[i] = repo
+	sd.repos[i] = repo
 	sd.refreshLists()
-	list.SetCurrentIndex(i)
+	sd.repoList.SetCurrentIndex(i)
 }
 
-func (sd *settingsDialog) deleteRepo(target bool) {
-	list, repos := sd.srcList, sd.srcRepos
-	if target {
-		list, repos = sd.dstList, sd.dstRepos
-	}
-	i := list.CurrentIndex()
-	if i < 0 || i >= len(repos) {
+func (sd *settingsDialog) deleteRepo() {
+	i := sd.repoList.CurrentIndex()
+	if i < 0 || i >= len(sd.repos) {
 		walk.MsgBox(sd.dlg, I18n.Sprintf("Settings"), I18n.Sprintf("Please select a repository first"), walk.MsgBoxIconStop)
 		return
 	}
-	name := repos[i].Name
-	if name == "" {
-		name = repos[i].Registry
-	}
+	name := RepoID(sd.repos[i])
 	if walk.MsgBox(sd.dlg, I18n.Sprintf("Delete"), I18n.Sprintf("Delete repository %s?", name), walk.MsgBoxYesNo|walk.MsgBoxIconQuestion) != 6 {
 		return
 	}
-	if target {
-		sd.dstRepos = append(repos[:i], repos[i+1:]...)
-	} else {
-		sd.srcRepos = append(repos[:i], repos[i+1:]...)
-	}
+	sd.repos = append(sd.repos[:i], sd.repos[i+1:]...)
 	sd.refreshLists()
 }
 
-func (sd *settingsDialog) editRepoDialog(repo *Repo, target bool, title string) bool {
+func (sd *settingsDialog) editRepoDialog(repo *Repo, title string) bool {
 	var dlg *walk.Dialog
 	var leName, leRegistry, leUser, lePassword, leProxy, leHosts, leRepository *walk.LineEdit
 
@@ -287,52 +243,46 @@ func (sd *settingsDialog) editRepoDialog(repo *Repo, target bool, title string) 
 		LineEdit{AssignTo: &leProxy, Text: repo.Proxy, CueBanner: I18n.Sprintf("optional, e.g. socks5://127.0.0.1:1080")},
 		Label{Text: I18n.Sprintf("Hosts:")},
 		LineEdit{AssignTo: &leHosts, Text: FormatHosts(repo.Hosts), CueBanner: I18n.Sprintf("optional, e.g. gs-yt-core-41-63=harbor.example.com")},
-	}
-	if target {
-		children = append(children,
-			Label{Text: I18n.Sprintf("Repository prefix:")},
-			LineEdit{AssignTo: &leRepository, Text: repo.Repository, CueBanner: I18n.Sprintf("optional")},
-		)
-	}
-	children = append(children, Composite{
-		ColumnSpan: 2,
-		Layout:     HBox{MarginsZero: true},
-		Children: []Widget{
-			HSpacer{},
-			PushButton{Text: I18n.Sprintf("OK"), MinSize: Size{Width: 80, Height: 24}, OnClicked: func() {
-				registry := strings.TrimSpace(leRegistry.Text())
-				if registry == "" {
-					walk.MsgBox(dlg, title, I18n.Sprintf("Registry must not be empty"), walk.MsgBoxIconStop)
-					return
-				}
-				proxy := strings.TrimSpace(leProxy.Text())
-				if proxy != "" {
-					p, err := NormalizeProxy(proxy)
+		Label{Text: I18n.Sprintf("Repository prefix:")},
+		LineEdit{AssignTo: &leRepository, Text: repo.Repository, CueBanner: I18n.Sprintf("optional")},
+		Composite{
+			ColumnSpan: 2,
+			Layout:     HBox{MarginsZero: true},
+			Children: []Widget{
+				HSpacer{},
+				PushButton{Text: I18n.Sprintf("OK"), MinSize: Size{Width: 80, Height: 24}, OnClicked: func() {
+					registry := strings.TrimSpace(leRegistry.Text())
+					if registry == "" {
+						walk.MsgBox(dlg, title, I18n.Sprintf("Registry must not be empty"), walk.MsgBoxIconStop)
+						return
+					}
+					proxy := strings.TrimSpace(leProxy.Text())
+					if proxy != "" {
+						p, err := NormalizeProxy(proxy)
+						if err != nil {
+							walk.MsgBox(dlg, title, fmt.Sprint(err), walk.MsgBoxIconStop)
+							return
+						}
+						proxy = p
+					}
+					hosts, err := ParseHosts(leHosts.Text())
 					if err != nil {
 						walk.MsgBox(dlg, title, fmt.Sprint(err), walk.MsgBoxIconStop)
 						return
 					}
-					proxy = p
-				}
-				hosts, err := ParseHosts(leHosts.Text())
-				if err != nil {
-					walk.MsgBox(dlg, title, fmt.Sprint(err), walk.MsgBoxIconStop)
-					return
-				}
-				repo.Name = strings.TrimSpace(leName.Text())
-				repo.Registry = registry
-				repo.User = leUser.Text()
-				repo.Password = lePassword.Text()
-				repo.Proxy = proxy
-				repo.Hosts = hosts
-				if target {
+					repo.Name = strings.TrimSpace(leName.Text())
+					repo.Registry = registry
+					repo.User = leUser.Text()
+					repo.Password = lePassword.Text()
+					repo.Proxy = proxy
+					repo.Hosts = hosts
 					repo.Repository = strings.TrimSpace(leRepository.Text())
-				}
-				dlg.Accept()
-			}},
-			PushButton{Text: I18n.Sprintf("Cancel"), MinSize: Size{Width: 80, Height: 24}, OnClicked: func() { dlg.Cancel() }},
+					dlg.Accept()
+				}},
+				PushButton{Text: I18n.Sprintf("Cancel"), MinSize: Size{Width: 80, Height: 24}, OnClicked: func() { dlg.Cancel() }},
+			},
 		},
-	})
+	}
 
 	err := Dialog{
 		AssignTo: &dlg,
@@ -374,8 +324,8 @@ func (sd *settingsDialog) accept() {
 		walk.MsgBox(sd.dlg, I18n.Sprintf("Settings"), I18n.Sprintf("Invalid number: %s", sd.leCacheSize.Text()), walk.MsgBoxIconStop)
 		return
 	}
-	if len(sd.srcRepos) == 0 {
-		walk.MsgBox(sd.dlg, I18n.Sprintf("Settings"), I18n.Sprintf("At least one source repository is required"), walk.MsgBoxIconStop)
+	if len(sd.repos) == 0 {
+		walk.MsgBox(sd.dlg, I18n.Sprintf("Settings"), I18n.Sprintf("At least one repository is required"), walk.MsgBoxIconStop)
 		return
 	}
 
@@ -388,8 +338,9 @@ func (sd *settingsDialog) accept() {
 	}
 
 	snapshot := *CONF
-	CONF.SrcRepos = sd.srcRepos
-	CONF.DstRepos = sd.dstRepos
+	CONF.Repos = sd.repos
+	CONF.SrcRepos = nil
+	CONF.DstRepos = nil
 	CONF.MaxConn = maxConn
 	CONF.Retries = retries
 	CONF.Interval = interval
@@ -410,23 +361,30 @@ func (sd *settingsDialog) accept() {
 }
 
 func (mw *MyMainWindow) reloadRepoModels() {
-	srcIdx := mw.cbSrcRepo.CurrentIndex()
-	dstIdx := mw.cbDstRepo.CurrentIndex()
-	mw.lmSrcRepo = NewRepoListModel(CONF.SrcRepos)
-	mw.lmDstRepo = NewRepoListModel(CONF.DstRepos)
+	mw.lmSrcRepo = NewRepoListModel(CONF.Repos)
+	mw.lmDstRepo = NewRepoListModel(CONF.Repos)
 	mw.cbSrcRepo.SetModel(mw.lmSrcRepo)
 	mw.cbDstRepo.SetModel(mw.lmDstRepo)
-	if srcIdx < 0 || srcIdx >= len(CONF.SrcRepos) {
+
+	srcIdx := FindRepoIndex(CONF.Repos, CONF.SrcSelected)
+	dstIdx := FindRepoIndex(CONF.Repos, CONF.DstSelected)
+	if srcIdx >= len(CONF.Repos) {
 		srcIdx = 0
 	}
+	if dstIdx >= len(CONF.Repos) {
+		dstIdx = 0
+	}
 	mw.cbSrcRepo.SetCurrentIndex(srcIdx)
-	if len(CONF.DstRepos) > 0 {
-		if dstIdx < 0 || dstIdx >= len(CONF.DstRepos) {
-			dstIdx = 0
-		}
-		mw.cbDstRepo.SetCurrentIndex(dstIdx)
-		mw.dstRepo = &CONF.DstRepos[dstIdx]
+	mw.cbDstRepo.SetCurrentIndex(dstIdx)
+
+	if len(CONF.Repos) > 0 {
+		mw.srcRepo = &mw.lmSrcRepo.items[srcIdx].value
+		mw.dstRepo = &mw.lmDstRepo.items[dstIdx].value
+		CONF.SrcSelected = RepoID(*mw.srcRepo)
+		CONF.DstSelected = RepoID(*mw.dstRepo)
+		SaveConfig()
 	} else {
+		mw.srcRepo = nil
 		mw.dstRepo = nil
 	}
 	mw.updateDstButtons()

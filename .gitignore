@@ -1,4 +1,6 @@
 /dist/
+/data/
+/cache/
 /win/data/
 /win/squashfs/
 /win/cache/

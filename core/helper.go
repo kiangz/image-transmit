@@ -5,6 +5,7 @@ import (
 	"io/ioutil"
 	"os"
 	"path/filepath"
+	"reflect"
 	"sort"
 	"strings"
 	"sync"
@@ -25,6 +26,7 @@ var (
 
 // SaveConfig writes CONF back to the file it was loaded from.
 func SaveConfig() error {
+	CONF.NormalizeRepos()
 	b, err := yaml.Marshal(CONF)
 	if err != nil {
 		return err
@@ -51,6 +53,16 @@ func FindRepoIndex(repos []Repo, id string) int {
 	return 0
 }
 
+// FindRepo returns the repository with the given ID(name or registry).
+func FindRepo(repos []Repo, id string) *Repo {
+	for i := range repos {
+		if RepoID(repos[i]) == id {
+			return &repos[i]
+		}
+	}
+	return nil
+}
+
 type Repo struct {
 	Name       string            `yaml:"name,omitempty"`
 	User       string            `yaml:"user"`
@@ -62,6 +74,9 @@ type Repo struct {
 }
 
 type YamlCfg struct {
+	// Repos 是统一的仓库列表，源仓库和目标仓库都从这里选择。
+	Repos []Repo `yaml:"repos,omitempty"`
+	// SrcRepos/DstRepos 仅用于兼容旧版 source/target 两段配置，加载后会合并进 Repos。
 	SrcRepos      []Repo           `yaml:"source,omitempty"`
 	DstRepos      []Repo           `yaml:"target,omitempty"`
 	SrcSelected   string           `yaml:"src_selected,omitempty"`
@@ -80,6 +95,34 @@ type YamlCfg struct {
 	Interval      int              `yaml:"interval,omitempty"`
 	DingTalk      []DingTalkAccess `yaml:"dingtalk,omitempty"`
 	SkipTlsVerify bool             `yaml:"skiptlsverify,omitempty"`
+}
+
+// NormalizeRepos 把旧版 source/target 两段配置全部归集到统一的 repos 列表。
+// 已经存在 repos 时也会补齐旧配置中缺失的仓库，避免升级后仓库或默认选中项丢失。
+func (c *YamlCfg) NormalizeRepos() {
+	if c.SrcSelected == "" && len(c.SrcRepos) > 0 {
+		c.SrcSelected = RepoID(c.SrcRepos[0])
+	}
+	if c.DstSelected == "" && len(c.DstRepos) > 0 {
+		c.DstSelected = RepoID(c.DstRepos[0])
+	}
+	for _, r := range c.SrcRepos {
+		c.addRepoIfMissing(r)
+	}
+	for _, r := range c.DstRepos {
+		c.addRepoIfMissing(r)
+	}
+	c.SrcRepos = nil
+	c.DstRepos = nil
+}
+
+func (c *YamlCfg) addRepoIfMissing(r Repo) {
+	for _, exist := range c.Repos {
+		if reflect.DeepEqual(exist, r) {
+			return
+		}
+	}
+	c.Repos = append(c.Repos, r)
 }
 
 func CheckInvalidChar(text string) bool {
@@ -208,13 +251,8 @@ func FormatHosts(hosts map[string]string) string {
 
 // InitRepoHosts 校验各仓库可选的 hosts 映射。
 func InitRepoHosts() error {
-	for i := range CONF.SrcRepos {
-		if err := initRepoHosts(&CONF.SrcRepos[i]); err != nil {
-			return err
-		}
-	}
-	for i := range CONF.DstRepos {
-		if err := initRepoHosts(&CONF.DstRepos[i]); err != nil {
+	for i := range CONF.Repos {
+		if err := initRepoHosts(&CONF.Repos[i]); err != nil {
 			return err
 		}
 	}

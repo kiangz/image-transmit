@@ -92,7 +92,7 @@ func (mw *MyMainWindow) EndAction() {
 }
 
 func (mw *MyMainWindow) updateDstButtons() {
-	hasDst := len(CONF.DstRepos) > 0
+	hasDst := mw.dstRepo != nil
 	mw.btnSync.SetEnabled(hasDst)
 	mw.btnWatch.SetEnabled(hasDst)
 	mw.btnUpload.SetEnabled(hasDst)

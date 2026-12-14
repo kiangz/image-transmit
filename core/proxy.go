@@ -35,13 +35,8 @@ func NormalizeProxy(raw string) (string, error) {
 // Repositories without a proxy connect directly; source and target often
 // live in different network segments and need different proxies (or none).
 func InitRepoProxies() error {
-	for i := range CONF.SrcRepos {
-		if err := initRepoProxy(&CONF.SrcRepos[i]); err != nil {
-			return err
-		}
-	}
-	for i := range CONF.DstRepos {
-		if err := initRepoProxy(&CONF.DstRepos[i]); err != nil {
+	for i := range CONF.Repos {
+		if err := initRepoProxy(&CONF.Repos[i]); err != nil {
 			return err
 		}
 	}

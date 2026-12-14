@@ -56,6 +56,14 @@ func main() {
 		}
 	}
 
+	if cfgFile == nil {
+		walk.MsgBox(nil,
+			I18n.Sprintf("Configuration File Error"),
+			fmt.Sprint(I18n.Sprintf("Read cfg.yaml failed: %v", err)),
+			walk.MsgBoxIconStop)
+		return
+	}
+
 	err = yaml.Unmarshal(cfgFile, CONF)
 
 	if len(CONF.Compressor) == 0 {
@@ -82,7 +90,9 @@ func main() {
 		return
 	}
 
-	if len(CONF.SrcRepos) < 1 {
+	CONF.NormalizeRepos()
+
+	if len(CONF.Repos) < 1 {
 		walk.MsgBox(nil,
 			I18n.Sprintf("Configuration File Error"),
 			I18n.Sprintf("Configuration File cfg.yaml incorrect, for instruction visit github.com/wct-devops/image-transmit"),
@@ -112,13 +122,11 @@ func main() {
 
 	mw.compressor = CONF.Compressor
 
-	mw.srcRepo = &CONF.SrcRepos[FindRepoIndex(CONF.SrcRepos, CONF.SrcSelected)]
-	if len(CONF.DstRepos) > 0 {
-		mw.dstRepo = &CONF.DstRepos[FindRepoIndex(CONF.DstRepos, CONF.DstSelected)]
-	}
+	mw.srcRepo = &CONF.Repos[FindRepoIndex(CONF.Repos, CONF.SrcSelected)]
+	mw.dstRepo = &CONF.Repos[FindRepoIndex(CONF.Repos, CONF.DstSelected)]
 
-	mw.lmSrcRepo = NewRepoListModel(CONF.SrcRepos)
-	mw.lmDstRepo = NewRepoListModel(CONF.DstRepos)
+	mw.lmSrcRepo = NewRepoListModel(CONF.Repos)
+	mw.lmDstRepo = NewRepoListModel(CONF.Repos)
 
 	icon, _ := walk.NewIconFromImageForDPI(Base64ToImage(MAINICO), 96)
 
@@ -315,7 +323,7 @@ func main() {
 
 	mw.ctx.Reset()
 
-	for _, repo := range append(append([]Repo{}, CONF.SrcRepos...), CONF.DstRepos...) {
+	for _, repo := range CONF.Repos {
 		if repo.Proxy != "" {
 			mw.ctx.Info(I18n.Sprintf("Repository %s using proxy: %s", repo.Registry, repo.Proxy))
 		}
@@ -329,10 +337,8 @@ func main() {
 	mw.mainWindow.Show()
 
 	go func() {
-		mw.cbSrcRepo.SetCurrentIndex(FindRepoIndex(CONF.SrcRepos, CONF.SrcSelected))
-		if len(CONF.DstRepos) > 0 {
-			mw.cbDstRepo.SetCurrentIndex(FindRepoIndex(CONF.DstRepos, CONF.DstSelected))
-		}
+		mw.cbSrcRepo.SetCurrentIndex(FindRepoIndex(CONF.Repos, CONF.SrcSelected))
+		mw.cbDstRepo.SetCurrentIndex(FindRepoIndex(CONF.Repos, CONF.DstSelected))
 
 		for {
 			mw.labelTaskProgress.SetText(mw.ctx.TaskProgressText())
